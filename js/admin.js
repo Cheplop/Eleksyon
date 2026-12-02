@@ -1,22 +1,5 @@
-import {
-    POSITIONS,
-    SESSION_KEY,
-    getUsers,
-    getCandidates,
-    addCandidate,
-    deleteCandidate,
-    getVotes,
-    hasUserVoted,
-    resetVotes,
-    getAuditLogs,
-    getIntrusionAlerts,
-    dismissIntrusionAlert,
-    getLockouts,
-    unlockUserAccount,
-    exportBackupData,
-    restoreBackupData,
-    escapeHtml
-} from "./candidates.js";
+import {POSITIONS,SESSION_KEY,getUsers,getCandidates,addCandidate,deleteCandidate,getVotes,hasUserVoted,resetVotes,getAuditLogs,
+    getIntrusionAlerts,dismissIntrusionAlert,getLockouts,unlockUserAccount,exportBackupData,restoreBackupData,escapeHtml} from "./candidates.js";
 import { renderResults } from "./results.js";
 
 function formatTime(iso) {
