@@ -1,7 +1,7 @@
 import { getResultsByPosition, getVotes, escapeHtml } from "./candidates.js";
 
-export function renderResults(container) {
-    const results = getResultsByPosition();
+export async function renderResults(container) {
+    const results = await getResultsByPosition();
     const totalBallots = getVotes().length;
 
     const groupsHtml = results
@@ -44,7 +44,7 @@ export function renderResults(container) {
             <div class="results-header">
                 <div>
                     <h2>Live Election Results</h2>
-                    <p class="portal-subtitle">Unofficial tally updated automatically from cast ballots.</p>
+                    <p class="portal-subtitle">Unofficial tally decrypted and counted automatically from cast ballots.</p>
                 </div>
                 <div class="ballot-counter">
                     <strong>${totalBallots}</strong>

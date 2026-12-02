@@ -1,5 +1,5 @@
 import { renderVoting } from "./voting.js";
-import { renderCandidates, escapeHtml } from "./candidates.js";
+import { renderCandidates, escapeHtml, SESSION_KEY } from "./candidates.js";
 import { renderResults } from "./results.js";
 
 export function showDashboard(app, user) {
@@ -15,6 +15,7 @@ export function showDashboard(app, user) {
                 </div>
 
                 <div class="portal-user">
+                    <span class="role-badge role-student">Student Voter</span>
                     <span>
                         <i class="fa-solid fa-user-graduate"></i>
                         ${escapeHtml(user.fullName)} (${escapeHtml(user.studentId)})
@@ -44,17 +45,17 @@ export function showDashboard(app, user) {
     const content = document.getElementById("portalContent");
     const tabs = document.querySelectorAll(".tab-btn");
 
-    function switchTab(tabName) {
+    async function switchTab(tabName) {
         tabs.forEach((btn) =>
             btn.classList.toggle("active", btn.dataset.tab === tabName)
         );
 
         if (tabName === "vote") {
-            renderVoting(content, user, () => switchTab("results"));
+            await renderVoting(content, user, () => switchTab("results"));
         } else if (tabName === "candidates") {
             renderCandidates(content);
         } else if (tabName === "results") {
-            renderResults(content);
+            await renderResults(content);
         }
     }
 
@@ -63,7 +64,7 @@ export function showDashboard(app, user) {
     });
 
     document.getElementById("logoutBtn").addEventListener("click", () => {
-        sessionStorage.removeItem("eleksyon_user");
+        sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));
     });
 

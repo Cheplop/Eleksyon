@@ -1,4 +1,9 @@
-import { authenticateUser, registerUser } from "./candidates.js";
+import {
+    authenticateUser,
+    registerUser,
+    validatePasswordStrength,
+    SESSION_KEY
+} from "./candidates.js";
 
 export function showLogin(app) {
     app.innerHTML = `
@@ -26,6 +31,7 @@ export function showLogin(app) {
                             type="text"
                             id="studentId"
                             placeholder="Enter your student ID"
+                            autocomplete="username"
                             required
                         >
                     </div>
@@ -37,6 +43,7 @@ export function showLogin(app) {
                             type="password"
                             id="password"
                             placeholder="Enter your password"
+                            autocomplete="current-password"
                             required
                         >
                         <i class="fa-solid fa-eye" id="togglePassword"></i>
@@ -44,7 +51,7 @@ export function showLogin(app) {
 
                     <p id="authError" class="auth-error"></p>
 
-                    <button type="submit">SIGN IN</button>
+                    <button type="submit" id="loginSubmitBtn">SIGN IN</button>
                 </form>
 
                 <p>
@@ -57,20 +64,32 @@ export function showLogin(app) {
 
     const loginForm = document.getElementById("loginForm");
     const authError = document.getElementById("authError");
+    const submitBtn = document.getElementById("loginSubmitBtn");
 
-    loginForm.addEventListener("submit", function (event) {
+    loginForm.addEventListener("submit", async function (event) {
         event.preventDefault();
+        authError.textContent = "";
+        authError.classList.remove("auth-alert-box");
+        submitBtn.disabled = true;
+        submitBtn.textContent = "VERIFYING...";
 
         const studentId = document.getElementById("studentId").value;
         const password = document.getElementById("password").value;
 
-        const user = authenticateUser(studentId, password);
-        if (!user) {
-            authError.textContent = "Invalid Student ID or password.";
+        const result = await authenticateUser(studentId, password);
+
+        submitBtn.disabled = false;
+        submitBtn.textContent = "SIGN IN";
+
+        if (!result.ok) {
+            authError.textContent = result.message;
+            if (result.sqliBlocked || result.locked) {
+                authError.classList.add("auth-alert-box");
+            }
             return;
         }
 
-        sessionStorage.setItem("eleksyon_user", JSON.stringify(user));
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(result.user));
         window.dispatchEvent(new Event("eleksyon:navigate"));
     });
 
@@ -95,7 +114,7 @@ export function showLogin(app) {
 
 function showRegister(app) {
     app.innerHTML = `
-        <div class="login-wrapper">
+        <div class="login-wrapper register-mode">
             <div class="header"></div>
 
             <div class="login-container">
@@ -140,15 +159,23 @@ function showRegister(app) {
                         <input
                             type="password"
                             id="regPassword"
-                            placeholder="Create a password"
-                            minlength="4"
+                            placeholder="Create a strong password"
                             required
                         >
+                        <i class="fa-solid fa-eye toggle-eye" id="toggleRegPassword"></i>
+                    </div>
+
+                    <div class="pw-rules" id="pwRules">
+                        <span data-rule="length">8+ chars</span>
+                        <span data-rule="upper">A-Z</span>
+                        <span data-rule="lower">a-z</span>
+                        <span data-rule="number">0-9</span>
+                        <span data-rule="special">!@#$</span>
                     </div>
 
                     <p id="regError" class="auth-error"></p>
 
-                    <button type="submit">CREATE ACCOUNT</button>
+                    <button type="submit" id="regSubmitBtn">CREATE ACCOUNT</button>
                 </form>
 
                 <p>
@@ -159,20 +186,51 @@ function showRegister(app) {
         </div>
     `;
 
-    document.getElementById("registerForm").addEventListener("submit", (e) => {
+    const regPassword = document.getElementById("regPassword");
+    const toggleRegPassword = document.getElementById("toggleRegPassword");
+    const pwRules = document.getElementById("pwRules");
+    const regError = document.getElementById("regError");
+    const regSubmitBtn = document.getElementById("regSubmitBtn");
+
+    regPassword.addEventListener("input", () => {
+        const { checks } = validatePasswordStrength(regPassword.value);
+        Object.entries(checks).forEach(([rule, passed]) => {
+            const pill = pwRules.querySelector(`[data-rule="${rule}"]`);
+            if (pill) pill.classList.toggle("passed", passed);
+        });
+    });
+
+    toggleRegPassword.addEventListener("click", () => {
+        if (regPassword.type === "password") {
+            regPassword.type = "text";
+            toggleRegPassword.classList.replace("fa-eye", "fa-eye-slash");
+        } else {
+            regPassword.type = "password";
+            toggleRegPassword.classList.replace("fa-eye-slash", "fa-eye");
+        }
+    });
+
+    document.getElementById("registerForm").addEventListener("submit", async (e) => {
         e.preventDefault();
-        const result = registerUser({
+        regError.textContent = "";
+        regSubmitBtn.disabled = true;
+        regSubmitBtn.textContent = "CREATING...";
+
+        const result = await registerUser({
             fullName: document.getElementById("regName").value,
             studentId: document.getElementById("regStudentId").value,
-            password: document.getElementById("regPassword").value
+            password: regPassword.value
         });
 
+        regSubmitBtn.disabled = false;
+        regSubmitBtn.textContent = "CREATE ACCOUNT";
+
         if (!result.ok) {
-            document.getElementById("regError").textContent = result.message;
+            regError.textContent = result.message;
             return;
         }
 
-        sessionStorage.setItem("eleksyon_user", JSON.stringify(result.user));
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(result.user));
         window.dispatchEvent(new Event("eleksyon:navigate"));
     });
 

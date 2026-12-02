@@ -6,7 +6,7 @@ import {
     escapeHtml
 } from "./candidates.js";
 
-export function renderVoting(container, user, onViewResults) {
+export async function renderVoting(container, user, onViewResults) {
     if (hasUserVoted(user.studentId)) {
         container.innerHTML = `
             <div class="portal-card center-card">
@@ -14,7 +14,7 @@ export function renderVoting(container, user, onViewResults) {
                 <h2>Your Vote Has Been Recorded</h2>
                 <p class="portal-subtitle">
                     Thank you for participating in ELEKSYON 2026, ${escapeHtml(user.fullName)}.
-                    Each student can only submit one official ballot.
+                    Your ballot is protected with AES-256-GCM encryption and locked to one vote per Student ID.
                 </p>
                 <button id="goToResultsBtn" class="btn-primary">
                     <i class="fa-solid fa-chart-bar"></i> View Live Results
@@ -78,19 +78,19 @@ export function renderVoting(container, user, onViewResults) {
     container.innerHTML = `
         <div class="portal-card">
             <h2>Official Ballot</h2>
-            <p class="portal-subtitle">Choose one candidate for each position, then submit your vote.</p>
+            <p class="portal-subtitle">Choose one candidate for each position. Selections are encrypted with AES-256-GCM before saving.</p>
             <form id="ballotForm">
                 ${ballotHtml}
                 <div class="form-actions">
-                    <button type="submit" class="btn-primary">
-                        <i class="fa-solid fa-paper-plane"></i> Submit Official Ballot
+                    <button type="submit" class="btn-primary" id="submitBallotBtn">
+                        <i class="fa-solid fa-lock"></i> Encrypt & Submit Official Ballot
                     </button>
                 </div>
             </form>
         </div>
     `;
 
-    document.getElementById("ballotForm").addEventListener("submit", (e) => {
+    document.getElementById("ballotForm").addEventListener("submit", async (e) => {
         e.preventDefault();
 
         const selections = {};
@@ -110,12 +110,17 @@ export function renderVoting(container, user, onViewResults) {
         );
         if (!confirmed) return;
 
-        const result = submitBallot(user.studentId, selections);
+        const btn = document.getElementById("submitBallotBtn");
+        btn.disabled = true;
+        btn.textContent = "Encrypting Ballot...";
+
+        const result = await submitBallot(user.studentId, selections);
         if (!result.ok) {
             alert(result.message);
+            btn.disabled = false;
             return;
         }
 
-        renderVoting(container, user, onViewResults);
+        await renderVoting(container, user, onViewResults);
     });
 }
