@@ -1,0 +1,121 @@
+import {
+    POSITIONS,
+    getCandidates,
+    hasUserVoted,
+    submitBallot,
+    escapeHtml
+} from "./candidates.js";
+
+export function renderVoting(container, user, onViewResults) {
+    if (hasUserVoted(user.studentId)) {
+        container.innerHTML = `
+            <div class="portal-card center-card">
+                <i class="fa-solid fa-circle-check success-icon"></i>
+                <h2>Your Vote Has Been Recorded</h2>
+                <p class="portal-subtitle">
+                    Thank you for participating in ELEKSYON 2026, ${escapeHtml(user.fullName)}.
+                    Each student can only submit one official ballot.
+                </p>
+                <button id="goToResultsBtn" class="btn-primary">
+                    <i class="fa-solid fa-chart-bar"></i> View Live Results
+                </button>
+            </div>
+        `;
+
+        document
+            .getElementById("goToResultsBtn")
+            .addEventListener("click", () => onViewResults());
+        return;
+    }
+
+    const candidates = getCandidates();
+    const activePositions = POSITIONS.filter((pos) =>
+        candidates.some((c) => c.position === pos)
+    );
+
+    if (activePositions.length === 0) {
+        container.innerHTML = `
+            <div class="portal-card">
+                <h2>Ballot Not Ready</h2>
+                <p class="portal-subtitle">No candidates are available to vote for yet.</p>
+            </div>
+        `;
+        return;
+    }
+
+    const ballotHtml = activePositions
+        .map((position) => {
+            const list = candidates.filter((c) => c.position === position);
+            const optionsHtml = list
+                .map(
+                    (c) => `
+                    <label class="vote-option">
+                        <input
+                            type="radio"
+                            name="pos_${escapeHtml(position)}"
+                            value="${escapeHtml(c.id)}"
+                            required
+                        >
+                        <div class="vote-option-body">
+                            <strong>${escapeHtml(c.name)}</strong>
+                            <span class="party-badge">${escapeHtml(c.party)}</span>
+                            <small>${escapeHtml(c.platform)}</small>
+                        </div>
+                    </label>
+                `
+                )
+                .join("");
+
+            return `
+                <div class="position-group">
+                    <h3 class="position-title">${escapeHtml(position)} <span>(Select 1)</span></h3>
+                    <div class="vote-grid">${optionsHtml}</div>
+                </div>
+            `;
+        })
+        .join("");
+
+    container.innerHTML = `
+        <div class="portal-card">
+            <h2>Official Ballot</h2>
+            <p class="portal-subtitle">Choose one candidate for each position, then submit your vote.</p>
+            <form id="ballotForm">
+                ${ballotHtml}
+                <div class="form-actions">
+                    <button type="submit" class="btn-primary">
+                        <i class="fa-solid fa-paper-plane"></i> Submit Official Ballot
+                    </button>
+                </div>
+            </form>
+        </div>
+    `;
+
+    document.getElementById("ballotForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+
+        const selections = {};
+        for (const position of activePositions) {
+            const checked = document.querySelector(
+                `input[name="pos_${CSS.escape(position)}"]:checked`
+            );
+            if (!checked) {
+                alert(`Please select a candidate for ${position}.`);
+                return;
+            }
+            selections[position] = checked.value;
+        }
+
+        const confirmed = confirm(
+            "Submit your official ballot? You cannot change your vote once submitted."
+        );
+        if (!confirmed) return;
+
+        const result = submitBallot(user.studentId, selections);
+        if (!result.ok) {
+            alert(result.message);
+            return;
+        }
+
+        renderVoting(container, user, onViewResults);
+    });
+}
