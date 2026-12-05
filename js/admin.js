@@ -1,6 +1,7 @@
-import {POSITIONS,SESSION_KEY,getUsers,getCandidates,addCandidate,deleteCandidate,getVotes,hasUserVoted,resetVotes,getAuditLogs,
-    getIntrusionAlerts,dismissIntrusionAlert,getLockouts,unlockUserAccount,exportBackupData,restoreBackupData,escapeHtml} from "./candidates.js";
+import {POSITIONS,SESSION_KEY,getCandidates,addCandidate,deleteCandidate,getVotes,hasUserVoted,resetVotes,getAuditLogs,
+    getIntrusionAlerts,dismissIntrusionAlert,getLockouts,unlockUserAccount,exportBackupData,restoreBackupData,escapeHtml,addAuditLog} from "./candidates.js";
 import { renderResults } from "./results.js";
+import { approveProfile, getProfiles, getSupabaseClient } from "./supabase.js";
 
 function formatTime(iso) {
     return new Date(iso).toLocaleString();
@@ -8,8 +9,8 @@ function formatTime(iso) {
 
 export async function showAdmin(app, user, activeTab = "overview") {
     const isAdmin = user.role === "admin";
-    const users = getUsers();
-    const studentsCount = users.filter((u) => u.role === "student").length;
+    const users = await getProfiles();
+    const studentsCount = users.filter((u) => u.role === "student" && u.status === "approved").length;
     const votes = getVotes();
     const candidates = getCandidates();
     const alerts = getIntrusionAlerts();
@@ -129,7 +130,12 @@ export async function showAdmin(app, user, activeTab = "overview") {
         });
     });
 
-    document.getElementById("adminLogoutBtn").addEventListener("click", () => {
+    document.getElementById("adminLogoutBtn").addEventListener("click", async () => {
+        const { error } = await getSupabaseClient().auth.signOut();
+        if (error) {
+            alert(`Could not sign out from Supabase: ${error.message}`);
+            return;
+        }
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));
     });
@@ -266,6 +272,15 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts) {
                     <td><strong>${escapeHtml(u.studentId)}</strong></td>
                     <td>${escapeHtml(u.fullName)}</td>
                     <td><span class="role-badge role-${escapeHtml(u.role)}">${escapeHtml(u.role)}</span></td>
+                    <td>
+                        ${
+                            u.status === "approved"
+                                ? '<span class="status-badge status-ok">Approved</span>'
+                                : isAdmin && u.role === "student"
+                                ? `<button class="btn-small approve-user-btn" data-id="${escapeHtml(u.id)}">Approve</button>`
+                                : '<span class="status-badge status-danger">Pending</span>'
+                        }
+                    </td>
                     <td>${voted}</td>
                     <td>
                         ${
@@ -319,19 +334,20 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts) {
     container.innerHTML = `
         <div class="portal-card">
             <h2>Registered Accounts & Lockout Control</h2>
-            <p class="portal-subtitle">Accounts lock automatically after 5 failed logins. Admin and Election Staff can unlock verified voters.</p>
+            <p class="portal-subtitle">New student accounts need administrator approval before sign-in. Accounts lock after 5 failed attempts; Admin and Election Staff can unlock voters.</p>
             <div class="table-wrap">
                 <table class="admin-table">
                     <thead>
                         <tr>
-                            <th>User ID</th>
+                            <th>Student ID / Username</th>
                             <th>Full Name</th>
                             <th>Role</th>
+                            <th>Approval</th>
                             <th>Voting Status</th>
                             <th>Account Status</th>
                         </tr>
                     </thead>
-                    <tbody>${userRows}</tbody>
+                    <tbody>${userRows || '<tr><td colspan="6">No accounts found.</td></tr>'}</tbody>
                 </table>
             </div>
         </div>
@@ -384,6 +400,20 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts) {
         });
     });
 
+    document.querySelectorAll(".approve-user-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+                const studentId = await approveProfile(btn.dataset.id);
+                addAuditLog(user.studentId, "ACCOUNT_APPROVED", `Approved student account "${studentId}".`);
+                await showAdmin(app, user, "audit");
+            } catch (error) {
+                btn.disabled = false;
+                alert(error.message);
+            }
+        });
+    });
+
     document.querySelectorAll(".dismiss-row-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
             dismissIntrusionAlert(btn.dataset.id, user);
@@ -393,19 +423,6 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts) {
 }
 
 function renderSecurityDataTab(container, app, user, users, votes) {
-    const hashRows = users
-        .map(
-            (u) => `
-            <tr>
-                <td><strong>${escapeHtml(u.studentId)}</strong></td>
-                <td><span class="role-badge role-${escapeHtml(u.role)}">${escapeHtml(u.role)}</span></td>
-                <td class="mono-cell">${escapeHtml(u.passwordSalt)}</td>
-                <td class="mono-cell">${escapeHtml(u.passwordHash)}</td>
-            </tr>
-        `
-        )
-        .join("");
-
     const encryptedVoteRows = votes
         .map(
             (v) => `
@@ -420,14 +437,14 @@ function renderSecurityDataTab(container, app, user, users, votes) {
         )
         .join("");
 
-    const encryptedIdentityRows = users
+    const profileRows = users
         .map(
-            (u) => `
+            (profile) => `
             <tr>
-                <td><strong>${escapeHtml(u.studentId)}</strong></td>
-                <td>${escapeHtml(u.encryptedIdentity?.algorithm || "AES-256-GCM")}</td>
-                <td class="mono-cell">${escapeHtml(u.encryptedIdentity?.iv || "")}</td>
-                <td class="mono-cell">${escapeHtml(u.encryptedIdentity?.ciphertext || "")}</td>
+                <td><strong>${escapeHtml(profile.studentId)}</strong></td>
+                <td>${escapeHtml(profile.fullName)}</td>
+                <td><span class="role-badge role-${escapeHtml(profile.role)}">${escapeHtml(profile.role)}</span></td>
+                <td>${escapeHtml(formatTime(profile.createdAt))}</td>
             </tr>
         `
         )
@@ -436,7 +453,7 @@ function renderSecurityDataTab(container, app, user, users, votes) {
     container.innerHTML = `
         <div class="portal-card">
             <h2>Backup & Restore</h2>
-            <p class="portal-subtitle">Export a full timestamped JSON snapshot (including hashed credentials, encrypted ballots, and logs) or restore from a saved backup.</p>
+            <p class="portal-subtitle">Export a timestamped backup of local election data. Supabase-managed accounts and credentials are not included.</p>
             <div class="backup-controls">
                 <button id="downloadBackupBtn" class="btn-primary">
                     <i class="fa-solid fa-download"></i> Download Backup (.json)
@@ -453,26 +470,27 @@ function renderSecurityDataTab(container, app, user, users, votes) {
         </div>
 
         <div class="portal-card">
-            <h2>Salted Password Hashes (PBKDF2-SHA256)</h2>
-            <p class="portal-subtitle">Passwords are never stored in plain text; each user has a unique 16-byte random salt and 256-bit derived hash.</p>
+            <h2>Supabase Auth Password Storage</h2>
+            <p class="portal-subtitle">Supabase Auth stores salted bcrypt password hashes in its protected auth.users table. Hashes are deliberately not exposed to this browser or the app.</p>
             <div class="table-wrap">
                 <table class="admin-table">
                     <thead>
                         <tr>
-                            <th>User ID</th>
+                            <th>Student ID / Username</th>
+                            <th>Full Name</th>
                             <th>Role</th>
-                            <th>Random Salt (Base64)</th>
-                            <th>Salted Password Hash (Base64)</th>
+                            <th>Created</th>
                         </tr>
                     </thead>
-                    <tbody>${hashRows}</tbody>
+                    <tbody>${profileRows || '<tr><td colspan="4">No profiles found.</td></tr>'}</tbody>
                 </table>
             </div>
+            <p class="portal-subtitle">For database proof, use the Supabase SQL Editor query documented in README.md. Do not copy or publish hash values.</p>
         </div>
 
         <div class="portal-card">
             <h2>AES-256-GCM Encrypted Records at Rest</h2>
-            <p class="portal-subtitle">Cast ballots and voter identity payloads are encrypted with unique 96-bit initialization vectors (IV).</p>
+            <p class="portal-subtitle">Cast ballots are encrypted with unique 96-bit initialization vectors (IV).</p>
             <h3 class="position-title">Encrypted Ballots</h3>
             <div class="table-wrap">
                 <table class="admin-table">
@@ -488,21 +506,6 @@ function renderSecurityDataTab(container, app, user, users, votes) {
                     <tbody>
                         ${encryptedVoteRows || '<tr><td colspan="5">No ballots cast yet. Submit a student vote to see encrypted ballot ciphertext.</td></tr>'}
                     </tbody>
-                </table>
-            </div>
-
-            <h3 class="position-title" style="margin-top: 20px;">Encrypted Voter Identities</h3>
-            <div class="table-wrap">
-                <table class="admin-table">
-                    <thead>
-                        <tr>
-                            <th>User ID</th>
-                            <th>Algorithm</th>
-                            <th>IV (Base64)</th>
-                            <th>Ciphertext (Base64)</th>
-                        </tr>
-                    </thead>
-                    <tbody>${encryptedIdentityRows}</tbody>
                 </table>
             </div>
         </div>

@@ -8,6 +8,14 @@ p.auth-error {
     text-align: center;
 }
 
+p.auth-error.auth-success {
+    color: #1f7a44;
+}
+
+p.auth-error.auth-pending {
+    color: #946200;
+}
+
 p.auth-alert-box {
     background: #fdecea;
     border: 1px solid #f5c2c0;

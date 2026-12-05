@@ -2,22 +2,54 @@ import { initData, SESSION_KEY } from "./candidates.js";
 import { showLogin } from "./auth.js";
 import { showDashboard } from "./dashboard.js";
 import { showAdmin } from "./admin.js";
+import { getProfileById, getSupabaseClient, isSupabaseConfigured } from "./supabase.js";
 
 const app = document.getElementById("app");
 
-function renderApp() {
-    const saved = sessionStorage.getItem(SESSION_KEY);
-    const user = saved ? JSON.parse(saved) : null;
+async function renderApp() {
+    try {
+        if (!isSupabaseConfigured()) {
+            throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env.local, then restart Vite.");
+        }
 
-    if (!user) {
-        showLogin(app);
-    } else if (user.role === "admin" || user.role === "staff") {
-        showAdmin(app, user);
-    } else {
-        showDashboard(app, user);
+        const saved = sessionStorage.getItem(SESSION_KEY);
+        let user = null;
+
+        if (saved) {
+            const { data, error } = await getSupabaseClient().auth.getSession();
+            if (error) {
+                throw new Error(`Could not verify the Supabase session: ${error.message}`);
+            }
+            if (data.session) {
+                user = await getProfileById(data.session.user.id);
+                if (user.status !== "approved") {
+                    const { error: signOutError } = await getSupabaseClient().auth.signOut();
+                    if (signOutError) {
+                        throw new Error(`Your account is awaiting approval, but sign-out failed: ${signOutError.message}`);
+                    }
+                    user = null;
+                }
+                sessionStorage.setItem(SESSION_KEY, JSON.stringify(user));
+            } else {
+                sessionStorage.removeItem(SESSION_KEY);
+            }
+        }
+
+        if (!user) {
+            sessionStorage.removeItem(SESSION_KEY);
+            showLogin(app);
+        } else if (user.role === "admin" || user.role === "staff") {
+            await showAdmin(app, user);
+        } else {
+            showDashboard(app, user);
+        }
+    } catch (error) {
+        app.textContent = `Unable to load the application: ${error.message}`;
     }
 }
 
 window.addEventListener("eleksyon:navigate", renderApp);
 
-initData().then(renderApp);
+initData().then(renderApp).catch((error) => {
+    app.textContent = `Unable to initialize the application: ${error.message}`;
+});

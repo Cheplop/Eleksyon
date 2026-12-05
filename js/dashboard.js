@@ -1,5 +1,6 @@
 import { renderVoting } from "./voting.js";
 import { renderCandidates, escapeHtml, SESSION_KEY } from "./candidates.js";
+import { getSupabaseClient } from "./supabase.js";
 import { renderResults } from "./results.js";
 
 export function showDashboard(app, user) {
@@ -63,7 +64,12 @@ export function showDashboard(app, user) {
         btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
-    document.getElementById("logoutBtn").addEventListener("click", () => {
+    document.getElementById("logoutBtn").addEventListener("click", async () => {
+        const { error } = await getSupabaseClient().auth.signOut();
+        if (error) {
+            alert(`Could not sign out from Supabase: ${error.message}`);
+            return;
+        }
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));
     });

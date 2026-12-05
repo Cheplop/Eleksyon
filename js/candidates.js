@@ -1,3 +1,5 @@
+import { getProfileById, getSupabaseClient, isSupabaseConfigured } from "./supabase.js";
+
 export const POSITIONS = [
     "President",
     "Vice President",
@@ -8,7 +10,6 @@ export const POSITIONS = [
 export const SESSION_KEY = "eleksyon_v2_session";
 
 const KEYS = {
-    USERS: "eleksyon_v2_users",
     CANDIDATES: "eleksyon_v2_candidates",
     VOTES: "eleksyon_v2_votes",
     AUDIT: "eleksyon_v2_audit",
@@ -19,6 +20,11 @@ const KEYS = {
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes
+const STUDENT_EMAIL_DOMAIN = "eleksyon.app";
+
+function loginIdToEmail(loginId) {
+    return `${loginId.toLowerCase()}@${STUDENT_EMAIL_DOMAIN}`;
+}
 
 // --- Helpers ---
 export function escapeHtml(text) {
@@ -72,37 +78,6 @@ export function validatePasswordStrength(password) {
     };
     const valid = Object.values(checks).every(Boolean);
     return { valid, checks };
-}
-
-// --- Security Feature #1: Salted Password Hashing (PBKDF2-SHA256) ---
-async function hashPassword(password, saltB64 = null) {
-    const salt = saltB64
-        ? base64ToBytes(saltB64)
-        : crypto.getRandomValues(new Uint8Array(16));
-
-    const keyMaterial = await crypto.subtle.importKey(
-        "raw",
-        new TextEncoder().encode(password),
-        "PBKDF2",
-        false,
-        ["deriveBits"]
-    );
-
-    const bits = await crypto.subtle.deriveBits(
-        {
-            name: "PBKDF2",
-            salt,
-            iterations: 100000,
-            hash: "SHA-256"
-        },
-        keyMaterial,
-        256
-    );
-
-    return {
-        salt: bytesToBase64(salt),
-        hash: bytesToBase64(bits)
-    };
 }
 
 // --- Security Feature #6: AES-256-GCM Encryption ---
@@ -162,7 +137,7 @@ export function getAuditLogs() {
     return JSON.parse(localStorage.getItem(KEYS.AUDIT) || "[]");
 }
 
-function addAuditLog(actor, action, details, status = "OK") {
+export function addAuditLog(actor, action, details, status = "OK") {
     const logs = getAuditLogs();
     logs.unshift({
         id: "log_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
@@ -239,51 +214,7 @@ export function unlockUserAccount(studentId, actor) {
 // --- Initial Data Seeding ---
 export async function initData() {
     await getOrCreateAesKey();
-
-    if (!localStorage.getItem(KEYS.USERS)) {
-        const seedAccounts = [
-            {
-                studentId: "admin",
-                fullName: "Election Administrator",
-                password: "Admin@2026",
-                role: "admin"
-            },
-            {
-                studentId: "staff",
-                fullName: "COMELEC Poll Staff",
-                password: "Staff@2026",
-                role: "staff"
-            },
-            {
-                studentId: "20240001",
-                fullName: "Juan Dela Cruz",
-                password: "Student@2026",
-                role: "student"
-            }
-        ];
-
-        const hashedUsers = [];
-        for (const acc of seedAccounts) {
-            const { salt, hash } = await hashPassword(acc.password);
-            const encryptedIdentity = await encryptAES(
-                JSON.stringify({
-                    studentId: acc.studentId,
-                    fullName: acc.fullName,
-                    role: acc.role
-                })
-            );
-            hashedUsers.push({
-                studentId: acc.studentId,
-                fullName: acc.fullName,
-                role: acc.role,
-                passwordSalt: salt,
-                passwordHash: hash,
-                encryptedIdentity,
-                createdAt: new Date().toISOString()
-            });
-        }
-        localStorage.setItem(KEYS.USERS, JSON.stringify(hashedUsers));
-    }
+    localStorage.removeItem("eleksyon_v2_users");
 
     if (!localStorage.getItem(KEYS.CANDIDATES)) {
         const defaultCandidates = [
@@ -361,20 +292,15 @@ export async function initData() {
         addAuditLog(
             "system",
             "SYSTEM_INIT",
-            "Initialized ELEKSYON 2026 with PBKDF2 salted hashing and AES-256-GCM encryption."
+            "Initialized ELEKSYON 2026 with Supabase Auth salted bcrypt hashing and AES-256-GCM encryption."
         );
     }
 }
 
 // --- Users & Authentication ---
-export function getUsers() {
-    return JSON.parse(localStorage.getItem(KEYS.USERS) || "[]");
-}
-
-export async function registerUser({ studentId, fullName, password }) {
-    const cleanId = String(studentId ?? "").trim();
+export async function registerUser({ accountId, fullName, password }) {
+    const cleanId = String(accountId ?? "").trim();
     const cleanName = String(fullName ?? "").trim();
-
     if (detectSuspiciousInput(cleanId) || detectSuspiciousInput(cleanName)) {
         addAuditLog(cleanId || "anonymous", "SQLI_BLOCKED", "Blocked suspicious payload during registration.", "BLOCKED");
         addIntrusionAlert(
@@ -392,7 +318,7 @@ export async function registerUser({ studentId, fullName, password }) {
     if (!/^[a-zA-Z0-9_-]{3,20}$/.test(cleanId)) {
         return {
             ok: false,
-            message: "Student ID must be 3–20 characters (letters, numbers, dash, or underscore only)."
+            message: "Account ID must be 3–20 characters (letters, numbers, dash, or underscore only)."
         };
     }
 
@@ -408,38 +334,63 @@ export async function registerUser({ studentId, fullName, password }) {
         };
     }
 
-    const users = getUsers();
-    if (users.some((u) => u.studentId.toLowerCase() === cleanId.toLowerCase())) {
-        return { ok: false, message: "That Student ID is already registered." };
+    if (!isSupabaseConfigured()) {
+        return { ok: false, message: "Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env.local." };
     }
 
-    const { salt, hash } = await hashPassword(password);
-    const encryptedIdentity = await encryptAES(
-        JSON.stringify({ studentId: cleanId, fullName: cleanName, role: "student" })
-    );
+    try {
+        const { data, error } = await getSupabaseClient().auth.signUp({
+            email: loginIdToEmail(cleanId),
+            password,
+            options: {
+                data: {
+                    login_id: cleanId.toLowerCase(),
+                    student_id: cleanId.toLowerCase(),
+                    account_type: "student",
+                    full_name: cleanName
+                }
+            }
+        });
 
-    const newUser = {
-        studentId: cleanId,
-        fullName: cleanName,
-        role: "student",
-        passwordSalt: salt,
-        passwordHash: hash,
-        encryptedIdentity,
-        createdAt: new Date().toISOString()
-    };
+        if (error) {
+            const duplicate = /already|registered|duplicate/i.test(error.message);
+            return {
+                ok: false,
+                message: duplicate
+                    ? "That account ID is already registered."
+                    : `Could not create the account: ${error.message}`
+            };
+        }
 
-    users.push(newUser);
-    localStorage.setItem(KEYS.USERS, JSON.stringify(users));
-    addAuditLog(cleanId, "REGISTER", `Registered new student voter (${cleanName}).`);
+        if (!data.user) {
+            return {
+                ok: false,
+                message: "Supabase did not return the new account. Check the Supabase Auth settings and try again."
+            };
+        }
 
-    return {
-        ok: true,
-        user: { studentId: newUser.studentId, fullName: newUser.fullName, role: newUser.role }
-    };
+        addAuditLog(cleanId, "REGISTER", `Registered new student voter (${cleanName}).`);
+        if (data.session) {
+            const { error: signOutError } = await getSupabaseClient().auth.signOut();
+            if (signOutError) {
+                return {
+                    ok: false,
+                    message: `Account was created, but this session could not be closed. Sign out manually before continuing: ${signOutError.message}`
+                };
+            }
+        }
+        return {
+            ok: true,
+            pending: true,
+            message: "Registration submitted. An administrator must approve your account before you can sign in."
+        };
+    } catch (error) {
+        return { ok: false, message: error.message || "Could not connect to Supabase." };
+    }
 }
 
-export async function authenticateUser(studentId, password) {
-    const rawId = String(studentId ?? "").trim();
+export async function authenticateUser(loginId, password) {
+    const rawId = String(loginId ?? "").trim();
     const rawPwd = String(password ?? "");
     const key = rawId.toLowerCase();
 
@@ -472,16 +423,24 @@ export async function authenticateUser(studentId, password) {
         };
     }
 
-    const users = getUsers();
-    const user = users.find((u) => u.studentId.toLowerCase() === key);
-    let isValid = false;
-
-    if (user) {
-        const computed = await hashPassword(rawPwd, user.passwordSalt);
-        isValid = computed.hash === user.passwordHash;
+    if (!isSupabaseConfigured()) {
+        return { ok: false, message: "Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env.local." };
     }
 
-    if (!isValid) {
+    let data;
+    let authError;
+    try {
+        const response = await getSupabaseClient().auth.signInWithPassword({
+            email: key.includes("@") ? key : loginIdToEmail(key),
+            password: rawPwd
+        });
+        data = response.data;
+        authError = response.error;
+    } catch (error) {
+        return { ok: false, message: error.message || "Could not connect to Supabase." };
+    }
+
+    if (authError || !data?.user) {
         const attempts = (record?.attempts || 0) + 1;
         if (attempts >= MAX_FAILED_ATTEMPTS) {
             lockouts[key] = {
@@ -509,24 +468,40 @@ export async function authenticateUser(studentId, password) {
         addAuditLog(rawId, "LOGIN_FAILED", `Invalid credentials (${attempts}/${MAX_FAILED_ATTEMPTS} attempts).`, "FAILED");
         return {
             ok: false,
-            message: `Invalid Student ID or password. ${remaining} attempt(s) left before lockout.`
+            message: `Invalid account ID or password. ${remaining} attempt(s) left before lockout.`
         };
     }
 
-    // Clear lockout on success
+    let user;
+    try {
+        user = await getProfileById(data.user.id);
+    } catch (error) {
+        await getSupabaseClient().auth.signOut();
+        return { ok: false, message: error.message };
+    }
+
     if (lockouts[key]) {
         delete lockouts[key];
         saveLockouts(lockouts);
     }
 
+    if (user.status !== "approved") {
+        const { error } = await getSupabaseClient().auth.signOut();
+        if (error) {
+            return { ok: false, message: `This account is awaiting administrator approval, and sign-out failed: ${error.message}` };
+        }
+        addAuditLog(user.studentId, "LOGIN_PENDING_APPROVAL", "Login denied because the account is awaiting administrator approval.", "BLOCKED");
+        return {
+            ok: false,
+            pending: true,
+            message: "Your account is awaiting administrator approval. You can sign in after it is approved."
+        };
+    }
+
     addAuditLog(user.studentId, "LOGIN_SUCCESS", `Signed in as ${user.role}.`);
     return {
         ok: true,
-        user: {
-            studentId: user.studentId,
-            fullName: user.fullName,
-            role: user.role
-        }
+        user
     };
 }
 
@@ -678,7 +653,6 @@ export function exportBackupData(actor) {
         exportedAt: new Date().toISOString(),
         exportedBy: actor.studentId,
         data: {
-            users: getUsers(),
             candidates: getCandidates(),
             votes: getVotes(),
             audit: getAuditLogs(),
@@ -702,7 +676,6 @@ export function restoreBackupData(jsonText, actor) {
         if (
             parsed?.version !== "eleksyon-v2" ||
             !parsed?.data ||
-            !Array.isArray(parsed.data.users) ||
             !Array.isArray(parsed.data.candidates) ||
             !Array.isArray(parsed.data.votes) ||
             !parsed.data.aesKey
@@ -711,7 +684,6 @@ export function restoreBackupData(jsonText, actor) {
         }
 
         localStorage.setItem(KEYS.AES_KEY, JSON.stringify(parsed.data.aesKey));
-        localStorage.setItem(KEYS.USERS, JSON.stringify(parsed.data.users));
         localStorage.setItem(KEYS.CANDIDATES, JSON.stringify(parsed.data.candidates));
         localStorage.setItem(KEYS.VOTES, JSON.stringify(parsed.data.votes));
         localStorage.setItem(KEYS.AUDIT, JSON.stringify(parsed.data.audit || []));

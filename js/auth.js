@@ -24,13 +24,13 @@ export function showLogin(app) {
                 </div>
 
                 <form id="loginForm">
-                    <label for="studentId">Student ID</label>
+                    <label for="studentId">Student ID or admin/staff email</label>
                     <div class="input-container">
                         <i class="fa-solid fa-user"></i>
                         <input
                             type="text"
                             id="studentId"
-                            placeholder="Enter your student ID"
+                            placeholder="Student ID or admin/staff email"
                             autocomplete="username"
                             required
                         >
@@ -69,7 +69,7 @@ export function showLogin(app) {
     loginForm.addEventListener("submit", async function (event) {
         event.preventDefault();
         authError.textContent = "";
-        authError.classList.remove("auth-alert-box");
+        authError.classList.remove("auth-alert-box", "auth-pending");
         submitBtn.disabled = true;
         submitBtn.textContent = "VERIFYING...";
 
@@ -83,7 +83,9 @@ export function showLogin(app) {
 
         if (!result.ok) {
             authError.textContent = result.message;
-            if (result.sqliBlocked || result.locked) {
+            if (result.pending) {
+                authError.classList.add("auth-pending");
+            } else if (result.sqliBlocked || result.locked) {
                 authError.classList.add("auth-alert-box");
             }
             return;
@@ -191,6 +193,7 @@ function showRegister(app) {
     const pwRules = document.getElementById("pwRules");
     const regError = document.getElementById("regError");
     const regSubmitBtn = document.getElementById("regSubmitBtn");
+    const regAccountId = document.getElementById("regStudentId");
 
     regPassword.addEventListener("input", () => {
         const { checks } = validatePasswordStrength(regPassword.value);
@@ -213,12 +216,13 @@ function showRegister(app) {
     document.getElementById("registerForm").addEventListener("submit", async (e) => {
         e.preventDefault();
         regError.textContent = "";
+        regError.classList.remove("auth-success");
         regSubmitBtn.disabled = true;
         regSubmitBtn.textContent = "CREATING...";
 
         const result = await registerUser({
             fullName: document.getElementById("regName").value,
-            studentId: document.getElementById("regStudentId").value,
+            accountId: regAccountId.value,
             password: regPassword.value
         });
 
@@ -230,8 +234,12 @@ function showRegister(app) {
             return;
         }
 
-        sessionStorage.setItem(SESSION_KEY, JSON.stringify(result.user));
-        window.dispatchEvent(new Event("eleksyon:navigate"));
+        regError.classList.add("auth-success");
+        regError.textContent = result.message;
+        document.getElementById("registerForm").reset();
+        Object.keys(validatePasswordStrength("").checks).forEach((rule) => {
+            pwRules.querySelector(`[data-rule="${rule}"]`)?.classList.remove("passed");
+        });
     });
 
     document.getElementById("backToLogin").addEventListener("click", (e) => {
