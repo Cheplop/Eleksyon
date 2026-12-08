@@ -355,7 +355,8 @@ security definer
 set search_path = ''
 as $$
 begin
-    delete from public.election_results;
+    delete from public.election_results
+    where id = 'current';
     return null;
 end;
 $$;
@@ -432,7 +433,8 @@ begin
     insert into public.encrypted_ballots (key_id, algorithm, iv, wrapped_key, ciphertext)
     values (p_key_id, p_algorithm, p_iv, p_wrapped_key, p_ciphertext);
 
-    delete from public.election_results;
+    delete from public.election_results
+    where id = 'current';
 exception
     when unique_violation then
         raise exception using
@@ -457,9 +459,12 @@ begin
         raise exception 'Only Administrators can reset election ballots';
     end if;
 
-    delete from public.encrypted_ballots;
-    delete from public.submitted_voters;
-    delete from public.election_results;
+    delete from public.encrypted_ballots
+    where id is not null;
+    delete from public.submitted_voters
+    where user_id is not null;
+    delete from public.election_results
+    where id is not null;
 end;
 $$;
 
@@ -511,10 +516,14 @@ begin
         raise exception 'The backup encryption key does not match this election';
     end if;
 
-    delete from public.encrypted_ballots;
-    delete from public.submitted_voters;
-    delete from public.election_results;
-    delete from public.election_candidates;
+    delete from public.encrypted_ballots
+    where id is not null;
+    delete from public.submitted_voters
+    where user_id is not null;
+    delete from public.election_results
+    where id is not null;
+    delete from public.election_candidates
+    where id is not null;
 
     insert into public.election_candidates (id, name, position, party, platform, active)
     select c.id, c.name, c.position, c.party, c.platform, coalesce(c.active, true)
