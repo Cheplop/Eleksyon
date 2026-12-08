@@ -4,15 +4,16 @@ Eleksyon is an online voting system for university students.
 
 ## Supabase account setup
 
-Only account authentication and account profiles use Supabase. Candidate data,
-ballots, audit logs, alerts, and lockouts still use this browser's localStorage.
+Account authentication, profiles, and intrusion alerts use Supabase. Candidate
+data, ballots, audit logs, and lockouts still use this browser's localStorage.
 
 1. Create a Supabase project.
 2. In the Supabase SQL Editor, run the latest
    [`supabase/schema.sql`](./supabase/schema.sql), even if you previously ran an
    earlier version of it.
    Existing profiles are preserved as approved; new registrations are pending
-   until an administrator approves them.
+   until an administrator approves them. The schema also creates the shared
+   intrusion-alert table and enables live alert updates for election staff.
 3. In Supabase Authentication settings, disable email confirmation for this
    classroom demo. Student IDs map to synthetic addresses at `eleksyon.app`,
    so student confirmation emails cannot be delivered.
@@ -44,6 +45,12 @@ ballots, audit logs, alerts, and lockouts still use this browser's localStorage.
    student profile. The database trigger rejects reserved usernames and never
    trusts a role or account type sent by the browser, preventing someone from
    registering as admin/staff.
+
+Intrusion alerts are shared between signed-in Admin and Election Staff accounts.
+New alerts appear live while a staff dashboard is open, and only Admins can
+dismiss them. On the first Admin dashboard load, existing alerts in that
+browser are moved into the shared table. Re-run `supabase/schema.sql` in the
+SQL Editor for an existing project to add the table and access policies.
 
 The project URL and publishable key are public client configuration, not
 secrets. Vite injects them into browser code at runtime/build time, so moving

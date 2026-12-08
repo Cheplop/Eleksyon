@@ -85,3 +85,107 @@ export async function approveProfile(profileId) {
 
     return data.login_id;
 }
+
+export async function getIntrusionAlerts() {
+    const { data, error } = await getSupabaseClient()
+        .from("intrusion_alerts")
+        .select("id, created_at, type, severity, target, message, dismissed, dismissed_at, dismissed_by")
+        .order("created_at", { ascending: false })
+        .limit(100);
+
+    if (error) {
+        throw new Error(`Could not load Supabase intrusion alerts: ${error.message}`);
+    }
+
+    return data.map((alert) => ({
+        id: alert.id,
+        timestamp: alert.created_at,
+        type: alert.type,
+        severity: alert.severity,
+        target: alert.target,
+        message: alert.message,
+        dismissed: alert.dismissed,
+        dismissedAt: alert.dismissed_at,
+        dismissedBy: alert.dismissed_by
+    }));
+}
+
+export async function createIntrusionAlert({ type, severity, target, message }) {
+    const { error } = await getSupabaseClient()
+        .from("intrusion_alerts")
+        .insert({
+            type,
+            severity,
+            target: String(target || "unknown").slice(0, 200),
+            message: String(message).slice(0, 1000)
+        });
+
+    if (error) {
+        throw new Error(`Could not save Supabase intrusion alert: ${error.message}`);
+    }
+}
+
+export async function dismissSupabaseIntrusionAlert(alertId, actorId) {
+    const { data, error } = await getSupabaseClient()
+        .from("intrusion_alerts")
+        .update({
+            dismissed: true,
+            dismissed_at: new Date().toISOString(),
+            dismissed_by: actorId
+        })
+        .eq("id", alertId)
+        .eq("dismissed", false)
+        .select("id")
+        .maybeSingle();
+
+    if (error) {
+        throw new Error(`Could not dismiss Supabase intrusion alert: ${error.message}`);
+    }
+    if (!data) {
+        throw new Error("This intrusion alert was already dismissed or no longer exists.");
+    }
+}
+
+export async function restoreSupabaseIntrusionAlerts(alerts) {
+    if (!alerts.length) {
+        return;
+    }
+
+    const records = alerts.map((alert) => ({
+        id: String(alert.id),
+        created_at: alert.timestamp,
+        type: alert.type,
+        severity: alert.severity,
+        target: String(alert.target || "unknown").slice(0, 200),
+        message: String(alert.message).slice(0, 1000),
+        dismissed: Boolean(alert.dismissed),
+        dismissed_at: alert.dismissed ? alert.dismissedAt || alert.timestamp : null,
+        dismissed_by: alert.dismissedBy || null
+    }));
+    const { error } = await getSupabaseClient()
+        .from("intrusion_alerts")
+        .upsert(records, { onConflict: "id" });
+
+    if (error) {
+        throw new Error(`Could not restore Supabase intrusion alerts: ${error.message}`);
+    }
+}
+
+export function subscribeToIntrusionAlerts(onChange, onError) {
+    return getSupabaseClient()
+        .channel("intrusion-alerts")
+        .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "intrusion_alerts" },
+            onChange
+        )
+        .subscribe((status, error) => {
+            if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+                onError(new Error(error?.message || `Supabase Realtime status: ${status}`));
+            }
+        });
+}
+
+export function removeIntrusionAlertsSubscription(channel) {
+    return getSupabaseClient().removeChannel(channel);
+}

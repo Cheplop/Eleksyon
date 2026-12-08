@@ -1,4 +1,12 @@
-import { getProfileById, getSupabaseClient, isSupabaseConfigured } from "./supabase.js";
+import {
+    createIntrusionAlert,
+    dismissSupabaseIntrusionAlert,
+    getIntrusionAlerts as getSupabaseIntrusionAlerts,
+    getProfileById,
+    getSupabaseClient,
+    isSupabaseConfigured,
+    restoreSupabaseIntrusionAlerts
+} from "./supabase.js";
 
 export const POSITIONS = [
     "President",
@@ -13,7 +21,7 @@ const KEYS = {
     CANDIDATES: "eleksyon_v2_candidates",
     VOTES: "eleksyon_v2_votes",
     AUDIT: "eleksyon_v2_audit",
-    ALERTS: "eleksyon_v2_alerts",
+    LEGACY_ALERTS: "eleksyon_v2_alerts",
     LOCKOUTS: "eleksyon_v2_lockouts",
     AES_KEY: "eleksyon_v2_aes_key"
 };
@@ -150,27 +158,46 @@ export function addAuditLog(actor, action, details, status = "OK") {
     localStorage.setItem(KEYS.AUDIT, JSON.stringify(logs.slice(0, 200)));
 }
 
-export function getIntrusionAlerts() {
-    return JSON.parse(localStorage.getItem(KEYS.ALERTS) || "[]");
+export async function getIntrusionAlerts() {
+    return getSupabaseIntrusionAlerts();
 }
 
-function addIntrusionAlert(type, severity, target, message) {
-    const alerts = getIntrusionAlerts();
-    alerts.unshift({
-        id: "alrt_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-        timestamp: new Date().toISOString(),
+export async function migrateLegacyIntrusionAlerts(actor) {
+    if (actor?.role !== "admin") {
+        return;
+    }
+
+    const savedAlerts = localStorage.getItem(KEYS.LEGACY_ALERTS);
+    if (!savedAlerts) {
+        return;
+    }
+
+    let alerts;
+    try {
+        alerts = JSON.parse(savedAlerts);
+    } catch {
+        throw new Error("Could not read locally saved intrusion alerts for database migration.");
+    }
+    if (!Array.isArray(alerts)) {
+        throw new Error("Locally saved intrusion alerts have an invalid format and were not migrated.");
+    }
+
+    await restoreSupabaseIntrusionAlerts(alerts);
+    localStorage.removeItem(KEYS.LEGACY_ALERTS);
+}
+
+async function addIntrusionAlert(type, severity, target, message) {
+    await createIntrusionAlert({
         type,
         severity,
-        target: target || "unknown",
-        message,
-        dismissed: false
+        target,
+        message
     });
-    localStorage.setItem(KEYS.ALERTS, JSON.stringify(alerts.slice(0, 100)));
 }
 
-export function dismissIntrusionAlert(alertId, actor) {
+export async function dismissIntrusionAlert(alertId, actor) {
     if (actor?.role !== "admin") {
-        addIntrusionAlert(
+        await addIntrusionAlert(
             "UNAUTHORIZED_ACCESS",
             "HIGH",
             actor?.studentId,
@@ -178,10 +205,7 @@ export function dismissIntrusionAlert(alertId, actor) {
         );
         return { ok: false, message: "Only Administrators can dismiss alerts." };
     }
-    const alerts = getIntrusionAlerts().map((a) =>
-        a.id === alertId ? { ...a, dismissed: true } : a
-    );
-    localStorage.setItem(KEYS.ALERTS, JSON.stringify(alerts));
+    await dismissSupabaseIntrusionAlert(alertId, actor.id);
     addAuditLog(actor.studentId, "ALERT_DISMISSED", `Dismissed alert ${alertId}`);
     return { ok: true };
 }
@@ -281,9 +305,6 @@ export async function initData() {
     if (!localStorage.getItem(KEYS.VOTES)) {
         localStorage.setItem(KEYS.VOTES, JSON.stringify([]));
     }
-    if (!localStorage.getItem(KEYS.ALERTS)) {
-        localStorage.setItem(KEYS.ALERTS, JSON.stringify([]));
-    }
     if (!localStorage.getItem(KEYS.LOCKOUTS)) {
         localStorage.setItem(KEYS.LOCKOUTS, JSON.stringify({}));
     }
@@ -303,7 +324,7 @@ export async function registerUser({ accountId, fullName, password }) {
     const cleanName = String(fullName ?? "").trim();
     if (detectSuspiciousInput(cleanId) || detectSuspiciousInput(cleanName)) {
         addAuditLog(cleanId || "anonymous", "SQLI_BLOCKED", "Blocked suspicious payload during registration.", "BLOCKED");
-        addIntrusionAlert(
+        await addIntrusionAlert(
             "SQL_INJECTION_BLOCKED",
             "HIGH",
             cleanId || "registration-form",
@@ -397,7 +418,7 @@ export async function authenticateUser(loginId, password) {
     // Check for SQL injection / XSS payloads first
     if (detectSuspiciousInput(rawId) || detectSuspiciousInput(rawPwd)) {
         addAuditLog(rawId || "anonymous", "SQLI_BLOCKED", `Blocked SQLi payload on Login screen.`, "BLOCKED");
-        addIntrusionAlert(
+        await addIntrusionAlert(
             "SQL_INJECTION_BLOCKED",
             "HIGH",
             rawId || "login-form",
@@ -449,7 +470,7 @@ export async function authenticateUser(loginId, password) {
             };
             saveLockouts(lockouts);
             addAuditLog(rawId, "ACCOUNT_LOCKED", `Locked for 15 minutes after ${attempts} failed logins.`, "ALERT");
-            addIntrusionAlert(
+            await addIntrusionAlert(
                 "BRUTE_FORCE_LOCKOUT",
                 "HIGH",
                 rawId,
@@ -510,10 +531,10 @@ export function getCandidates() {
     return JSON.parse(localStorage.getItem(KEYS.CANDIDATES) || "[]");
 }
 
-export function addCandidate({ name, position, party, platform }, actor) {
+export async function addCandidate({ name, position, party, platform }, actor) {
     if (actor?.role !== "admin") {
         addAuditLog(actor?.studentId, "UNAUTHORIZED_ACTION", "Attempted to add candidate without Admin role.", "BLOCKED");
-        addIntrusionAlert("PRIVILEGE_ESCALATION", "HIGH", actor?.studentId, "Non-admin attempted to add a candidate.");
+        await addIntrusionAlert("PRIVILEGE_ESCALATION", "HIGH", actor?.studentId, "Non-admin attempted to add a candidate.");
         return { ok: false, message: "Access Denied: Only Administrators can add candidates." };
     }
 
@@ -523,7 +544,7 @@ export function addCandidate({ name, position, party, platform }, actor) {
         detectSuspiciousInput(platform)
     ) {
         addAuditLog(actor.studentId, "SQLI_BLOCKED", "Blocked suspicious input in Add Candidate form.", "BLOCKED");
-        addIntrusionAlert(
+        await addIntrusionAlert(
             "SQL_INJECTION_BLOCKED",
             "HIGH",
             actor.studentId,
@@ -549,9 +570,9 @@ export function addCandidate({ name, position, party, platform }, actor) {
     return { ok: true, candidate: newCandidate };
 }
 
-export function deleteCandidate(id, actor) {
+export async function deleteCandidate(id, actor) {
     if (actor?.role !== "admin") {
-        addIntrusionAlert("PRIVILEGE_ESCALATION", "HIGH", actor?.studentId, "Non-admin attempted to delete a candidate.");
+        await addIntrusionAlert("PRIVILEGE_ESCALATION", "HIGH", actor?.studentId, "Non-admin attempted to delete a candidate.");
         return { ok: false, message: "Access Denied: Only Administrators can remove candidates." };
     }
     const existing = getCandidates().find((c) => c.id === id);
@@ -589,9 +610,9 @@ export async function submitBallot(studentId, selections) {
     return { ok: true };
 }
 
-export function resetVotes(actor) {
+export async function resetVotes(actor) {
     if (actor?.role !== "admin") {
-        addIntrusionAlert("PRIVILEGE_ESCALATION", "HIGH", actor?.studentId, "Non-admin attempted to reset all votes.");
+        await addIntrusionAlert("PRIVILEGE_ESCALATION", "HIGH", actor?.studentId, "Non-admin attempted to reset all votes.");
         return { ok: false, message: "Access Denied: Only Administrators can reset votes." };
     }
     localStorage.setItem(KEYS.VOTES, JSON.stringify([]));
@@ -643,11 +664,12 @@ export async function getResultsByPosition() {
 }
 
 // --- Security Feature #7: Backup & Restore ---
-export function exportBackupData(actor) {
+export async function exportBackupData(actor) {
     if (actor?.role !== "admin") {
         return { ok: false, message: "Access Denied: Only Administrators can create backups." };
     }
 
+    const alerts = await getIntrusionAlerts();
     const payload = {
         version: "eleksyon-v2",
         exportedAt: new Date().toISOString(),
@@ -656,7 +678,7 @@ export function exportBackupData(actor) {
             candidates: getCandidates(),
             votes: getVotes(),
             audit: getAuditLogs(),
-            alerts: getIntrusionAlerts(),
+            alerts,
             lockouts: getLockouts(),
             aesKey: JSON.parse(localStorage.getItem(KEYS.AES_KEY) || "null")
         }
@@ -666,39 +688,42 @@ export function exportBackupData(actor) {
     return { ok: true, json: JSON.stringify(payload, null, 2) };
 }
 
-export function restoreBackupData(jsonText, actor) {
+export async function restoreBackupData(jsonText, actor) {
     if (actor?.role !== "admin") {
         return { ok: false, message: "Access Denied: Only Administrators can restore backups." };
     }
 
+    let parsed;
     try {
-        const parsed = JSON.parse(jsonText);
-        if (
-            parsed?.version !== "eleksyon-v2" ||
-            !parsed?.data ||
-            !Array.isArray(parsed.data.candidates) ||
-            !Array.isArray(parsed.data.votes) ||
-            !parsed.data.aesKey
-        ) {
-            return { ok: false, message: "Invalid or corrupted ELEKSYON 2026 backup file." };
-        }
-
-        localStorage.setItem(KEYS.AES_KEY, JSON.stringify(parsed.data.aesKey));
-        localStorage.setItem(KEYS.CANDIDATES, JSON.stringify(parsed.data.candidates));
-        localStorage.setItem(KEYS.VOTES, JSON.stringify(parsed.data.votes));
-        localStorage.setItem(KEYS.AUDIT, JSON.stringify(parsed.data.audit || []));
-        localStorage.setItem(KEYS.ALERTS, JSON.stringify(parsed.data.alerts || []));
-        localStorage.setItem(KEYS.LOCKOUTS, JSON.stringify(parsed.data.lockouts || {}));
-
-        addAuditLog(
-            actor.studentId,
-            "BACKUP_RESTORED",
-            `Restored election snapshot exported at ${parsed.exportedAt}.`
-        );
-        return { ok: true, exportedAt: parsed.exportedAt };
+        parsed = JSON.parse(jsonText);
     } catch {
         return { ok: false, message: "Could not read backup file. Make sure it is valid JSON." };
     }
+
+    if (
+        parsed?.version !== "eleksyon-v2" ||
+        !parsed?.data ||
+        !Array.isArray(parsed.data.candidates) ||
+        !Array.isArray(parsed.data.votes) ||
+        (parsed.data.alerts !== undefined && !Array.isArray(parsed.data.alerts)) ||
+        !parsed.data.aesKey
+    ) {
+        return { ok: false, message: "Invalid or corrupted ELEKSYON 2026 backup file." };
+    }
+
+    await restoreSupabaseIntrusionAlerts(parsed.data.alerts || []);
+    localStorage.setItem(KEYS.AES_KEY, JSON.stringify(parsed.data.aesKey));
+    localStorage.setItem(KEYS.CANDIDATES, JSON.stringify(parsed.data.candidates));
+    localStorage.setItem(KEYS.VOTES, JSON.stringify(parsed.data.votes));
+    localStorage.setItem(KEYS.AUDIT, JSON.stringify(parsed.data.audit || []));
+    localStorage.setItem(KEYS.LOCKOUTS, JSON.stringify(parsed.data.lockouts || {}));
+
+    addAuditLog(
+        actor.studentId,
+        "BACKUP_RESTORED",
+        `Restored election snapshot exported at ${parsed.exportedAt}.`
+    );
+    return { ok: true, exportedAt: parsed.exportedAt };
 }
 
 // --- Candidates View Renderer ---

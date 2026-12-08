@@ -76,7 +76,15 @@ export function showLogin(app) {
         const studentId = document.getElementById("studentId").value;
         const password = document.getElementById("password").value;
 
-        const result = await authenticateUser(studentId, password);
+        let result;
+        try {
+            result = await authenticateUser(studentId, password);
+        } catch (error) {
+            authError.textContent = error.message;
+            submitBtn.disabled = false;
+            submitBtn.textContent = "SIGN IN";
+            return;
+        }
 
         submitBtn.disabled = false;
         submitBtn.textContent = "SIGN IN";
@@ -220,11 +228,19 @@ function showRegister(app) {
         regSubmitBtn.disabled = true;
         regSubmitBtn.textContent = "CREATING...";
 
-        const result = await registerUser({
-            fullName: document.getElementById("regName").value,
-            accountId: regAccountId.value,
-            password: regPassword.value
-        });
+        let result;
+        try {
+            result = await registerUser({
+                fullName: document.getElementById("regName").value,
+                accountId: regAccountId.value,
+                password: regPassword.value
+            });
+        } catch (error) {
+            regError.textContent = error.message;
+            regSubmitBtn.disabled = false;
+            regSubmitBtn.textContent = "CREATE ACCOUNT";
+            return;
+        }
 
         regSubmitBtn.disabled = false;
         regSubmitBtn.textContent = "CREATE ACCOUNT";

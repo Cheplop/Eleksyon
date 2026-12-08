@@ -139,3 +139,90 @@ grant select on public.profiles to authenticated;
 -- Create admin/staff users in Supabase Authentication > Users, then insert
 -- their profile records using the UUIDs shown there. Never promote public
 -- registrations by a predictable username.
+
+create table if not exists public.intrusion_alerts (
+    id text primary key default gen_random_uuid()::text,
+    created_at timestamptz not null default now(),
+    type text not null check (
+        type in (
+            'BRUTE_FORCE_LOCKOUT',
+            'SQL_INJECTION_BLOCKED',
+            'PRIVILEGE_ESCALATION',
+            'UNAUTHORIZED_ACCESS'
+        )
+    ),
+    severity text not null check (severity in ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    target text not null default 'unknown' check (char_length(target) <= 200),
+    message text not null check (char_length(message) <= 1000),
+    dismissed boolean not null default false,
+    dismissed_at timestamptz,
+    dismissed_by uuid references auth.users (id) on delete set null,
+    created_by uuid references auth.users (id) on delete set null default auth.uid(),
+    check (
+        (dismissed and dismissed_at is not null)
+        or (not dismissed and dismissed_at is null and dismissed_by is null)
+    )
+);
+
+create index if not exists intrusion_alerts_created_at_idx
+    on public.intrusion_alerts (created_at desc);
+
+alter table public.intrusion_alerts enable row level security;
+
+drop policy if exists "Election staff can read intrusion alerts"
+    on public.intrusion_alerts;
+create policy "Election staff can read intrusion alerts"
+    on public.intrusion_alerts
+    for select
+    to authenticated
+    using ((select public.is_election_staff()));
+
+drop policy if exists "Clients can create active intrusion alerts"
+    on public.intrusion_alerts;
+create policy "Clients can create active intrusion alerts"
+    on public.intrusion_alerts
+    for insert
+    to anon, authenticated
+    with check (
+        dismissed = false
+        and dismissed_at is null
+        and dismissed_by is null
+        and (created_by is null or created_by = (select auth.uid()))
+    );
+
+drop policy if exists "Admins can restore dismissed intrusion alerts"
+    on public.intrusion_alerts;
+create policy "Admins can restore dismissed intrusion alerts"
+    on public.intrusion_alerts
+    for insert
+    to authenticated
+    with check ((select public.is_election_admin()));
+
+drop policy if exists "Admins can dismiss intrusion alerts"
+    on public.intrusion_alerts;
+create policy "Admins can dismiss intrusion alerts"
+    on public.intrusion_alerts
+    for update
+    to authenticated
+    using ((select public.is_election_admin()))
+    with check ((select public.is_election_admin()));
+
+revoke all on public.intrusion_alerts from anon, authenticated;
+grant select on public.intrusion_alerts to authenticated;
+grant insert on public.intrusion_alerts to anon, authenticated;
+grant update on public.intrusion_alerts to authenticated;
+
+do $$
+begin
+    if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+       and not exists (
+           select 1
+           from pg_publication_tables
+           where pubname = 'supabase_realtime'
+             and schemaname = 'public'
+             and tablename = 'intrusion_alerts'
+       ) then
+        execute 'alter publication supabase_realtime add table public.intrusion_alerts';
+    end if;
+end
+$$;

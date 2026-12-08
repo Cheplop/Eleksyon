@@ -1,7 +1,16 @@
 import {POSITIONS,SESSION_KEY,getCandidates,addCandidate,deleteCandidate,getVotes,hasUserVoted,resetVotes,getAuditLogs,
-    getIntrusionAlerts,dismissIntrusionAlert,getLockouts,unlockUserAccount,exportBackupData,restoreBackupData,escapeHtml,addAuditLog} from "./candidates.js";
+    getIntrusionAlerts,dismissIntrusionAlert,getLockouts,unlockUserAccount,exportBackupData,restoreBackupData,escapeHtml,addAuditLog,
+    migrateLegacyIntrusionAlerts} from "./candidates.js";
 import { renderResults } from "./results.js";
-import { approveProfile, getProfiles, getSupabaseClient } from "./supabase.js";
+import {
+    approveProfile,
+    getProfiles,
+    getSupabaseClient,
+    removeIntrusionAlertsSubscription,
+    subscribeToIntrusionAlerts
+} from "./supabase.js";
+
+let intrusionAlertsChannel;
 
 function formatTime(iso) {
     return new Date(iso).toLocaleString();
@@ -13,7 +22,8 @@ export async function showAdmin(app, user, activeTab = "overview") {
     const studentsCount = users.filter((u) => u.role === "student" && u.status === "approved").length;
     const votes = getVotes();
     const candidates = getCandidates();
-    const alerts = getIntrusionAlerts();
+    await migrateLegacyIntrusionAlerts(user);
+    const alerts = await getIntrusionAlerts();
     const activeAlerts = alerts.filter((a) => !a.dismissed);
 
     if (!isAdmin && activeTab === "security_data") {
@@ -123,10 +133,26 @@ export async function showAdmin(app, user, activeTab = "overview") {
         btn.addEventListener("click", () => showAdmin(app, user, btn.dataset.tab));
     });
 
+    if (intrusionAlertsChannel) {
+        await removeIntrusionAlertsSubscription(intrusionAlertsChannel);
+    }
+    intrusionAlertsChannel = subscribeToIntrusionAlerts(
+        () => {
+            showAdmin(app, user, activeTab).catch((error) => {
+                app.textContent = `Unable to refresh intrusion alerts: ${error.message}`;
+            });
+        },
+        (error) => console.error(error.message)
+    );
+
     document.querySelectorAll(".dismiss-alert-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            dismissIntrusionAlert(btn.dataset.id, user);
-            showAdmin(app, user, activeTab);
+        btn.addEventListener("click", async () => {
+            try {
+                await dismissIntrusionAlert(btn.dataset.id, user);
+                await showAdmin(app, user, activeTab);
+            } catch (error) {
+                alert(error.message);
+            }
         });
     });
 
@@ -135,6 +161,10 @@ export async function showAdmin(app, user, activeTab = "overview") {
         if (error) {
             alert(`Could not sign out from Supabase: ${error.message}`);
             return;
+        }
+        if (intrusionAlertsChannel) {
+            await removeIntrusionAlertsSubscription(intrusionAlertsChannel);
+            intrusionAlertsChannel = null;
         }
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));
@@ -222,17 +252,23 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
 
     await renderResults(document.getElementById("adminResultsContainer"));
 
-    document.getElementById("addCandidateForm").addEventListener("submit", (e) => {
+    document.getElementById("addCandidateForm").addEventListener("submit", async (e) => {
         e.preventDefault();
-        const result = addCandidate(
-            {
-                name: document.getElementById("candName").value,
-                position: document.getElementById("candPosition").value,
-                party: document.getElementById("candParty").value,
-                platform: document.getElementById("candPlatform").value
-            },
-            user
-        );
+        let result;
+        try {
+            result = await addCandidate(
+                {
+                    name: document.getElementById("candName").value,
+                    position: document.getElementById("candPosition").value,
+                    party: document.getElementById("candParty").value,
+                    platform: document.getElementById("candPlatform").value
+                },
+                user
+            );
+        } catch (error) {
+            document.getElementById("candFormError").textContent = error.message;
+            return;
+        }
 
         if (!result.ok) {
             document.getElementById("candFormError").textContent = result.message;
@@ -242,18 +278,34 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
     });
 
     document.querySelectorAll(".delete-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
             if (confirm("Remove this candidate from the election?")) {
-                deleteCandidate(btn.dataset.id, user);
-                showAdmin(app, user, "overview");
+                try {
+                    const result = await deleteCandidate(btn.dataset.id, user);
+                    if (!result.ok) {
+                        alert(result.message);
+                        return;
+                    }
+                    await showAdmin(app, user, "overview");
+                } catch (error) {
+                    alert(error.message);
+                }
             }
         });
     });
 
-    document.getElementById("resetVotesBtn").addEventListener("click", () => {
+    document.getElementById("resetVotesBtn").addEventListener("click", async () => {
         if (confirm("Clear all submitted votes? This cannot be undone.")) {
-            resetVotes(user);
-            showAdmin(app, user, "overview");
+            try {
+                const result = await resetVotes(user);
+                if (!result.ok) {
+                    alert(result.message);
+                    return;
+                }
+                await showAdmin(app, user, "overview");
+            } catch (error) {
+                alert(error.message);
+            }
         }
     });
 }
@@ -415,9 +467,13 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts) {
     });
 
     document.querySelectorAll(".dismiss-row-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-            dismissIntrusionAlert(btn.dataset.id, user);
-            showAdmin(app, user, "audit");
+        btn.addEventListener("click", async () => {
+            try {
+                await dismissIntrusionAlert(btn.dataset.id, user);
+                await showAdmin(app, user, "audit");
+            } catch (error) {
+                alert(error.message);
+            }
         });
     });
 }
@@ -513,8 +569,8 @@ function renderSecurityDataTab(container, app, user, users, votes) {
 
     const backupStatus = document.getElementById("backupStatus");
 
-    document.getElementById("downloadBackupBtn").addEventListener("click", () => {
-        const result = exportBackupData(user);
+    document.getElementById("downloadBackupBtn").addEventListener("click", async () => {
+        const result = await exportBackupData(user);
         if (!result.ok) {
             backupStatus.textContent = result.message;
             return;
@@ -540,7 +596,13 @@ function renderSecurityDataTab(container, app, user, users, votes) {
             return;
         }
         const text = await file.text();
-        const result = restoreBackupData(text, user);
+        let result;
+        try {
+            result = await restoreBackupData(text, user);
+        } catch (error) {
+            backupStatus.textContent = error.message;
+            return;
+        }
         if (!result.ok) {
             backupStatus.textContent = result.message;
             return;
