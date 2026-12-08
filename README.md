@@ -65,8 +65,11 @@ and publish a tally. The private key is unlocked in memory for that browser
 session and is never included in a database backup.
 
 The private key cannot be recovered if its file and passphrase are lost.
-Students and staff see the latest published tally; a new vote clears that
-tally until an Admin publishes results again. Old `eleksyon-v2` backups contain
+Published tallies are stored in Supabase and update live for signed-in viewers.
+While an Admin is online with the private key unlocked, new ballots trigger an
+automatic decrypt-and-publish refresh. If no Admin is online with the key
+unlocked, the tally waits until an Admin returns; a new vote clears the prior
+tally in the meantime. Old `eleksyon-v2` backups contain
 browser-local ballots encrypted by a different key and cannot be restored into
 the shared election database; existing browser-local ballots are not migrated.
 
@@ -74,7 +77,8 @@ Intrusion alerts are shared between signed-in Admin and Election Staff accounts.
 New alerts appear live while a staff dashboard is open, and only Admins can
 dismiss them. On the first Admin dashboard load, existing alerts in that
 browser are moved into the shared table. Re-run `supabase/schema.sql` in the
-SQL Editor for an existing project to add the table and access policies.
+SQL Editor for an existing project to add the tables, access policies, and
+Realtime publication required for automatic live tallying.
 
 The project URL and publishable key are public client configuration, not
 secrets. Vite injects them into browser code at runtime/build time, so moving

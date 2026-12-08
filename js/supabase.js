@@ -358,6 +358,46 @@ export async function publishElectionResults(ballotCount, counts) {
     throwDatabaseError("Could not publish the election results", error);
 }
 
+function reportRealtimeStatus(status, error, onError, onSubscribed) {
+    if (status === "SUBSCRIBED") {
+        onSubscribed?.();
+    }
+    if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        onError(new Error(error?.message || `Supabase Realtime status: ${status}`));
+    }
+}
+
+export function subscribeToPublishedElectionResults(onChange, onError, onSubscribed) {
+    return getSupabaseClient()
+        .channel("published-election-results")
+        .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "election_results" },
+            onChange
+        )
+        .subscribe((status, error) => reportRealtimeStatus(status, error, onError, onSubscribed));
+}
+
+export function subscribeToElectionTallyChanges(onChange, onError, onSubscribed) {
+    return getSupabaseClient()
+        .channel("election-tally-inputs")
+        .on(
+            "postgres_changes",
+            { event: "INSERT", schema: "public", table: "encrypted_ballots" },
+            onChange
+        )
+        .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "election_candidates" },
+            onChange
+        )
+        .subscribe((status, error) => reportRealtimeStatus(status, error, onError, onSubscribed));
+}
+
+export async function removeElectionRealtimeSubscription(channel) {
+    return getSupabaseClient().removeChannel(channel);
+}
+
 export async function resetSupabaseElectionVotes() {
     const { error } = await getSupabaseClient().rpc("reset_election_ballots");
     throwDatabaseError("Could not reset election ballots", error);

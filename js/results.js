@@ -52,7 +52,7 @@ export async function renderResults(container) {
                     <p class="portal-subtitle">
                         ${published.published_at
                             ? `Tally published ${escapeHtml(new Date(published.published_at).toLocaleString())} from ${published.ballot_count} ballot(s); ${totalBallots} ballot(s) have been submitted.`
-                            : "Results will appear after an Administrator decrypts and publishes the tally."}
+                            : "Results publish automatically while an Administrator is online with the private key unlocked; otherwise, they update when an Administrator returns."}
                     </p>
                 </div>
                 <div class="ballot-counter">

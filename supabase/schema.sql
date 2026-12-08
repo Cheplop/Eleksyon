@@ -578,7 +578,11 @@ declare
     table_name text;
 begin
     if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-        foreach table_name in array array['election_candidates', 'election_results']
+        foreach table_name in array array[
+            'election_candidates',
+            'election_results',
+            'encrypted_ballots'
+        ]
         loop
             if not exists (
                 select 1

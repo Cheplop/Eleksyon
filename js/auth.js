@@ -24,13 +24,13 @@ export function showLogin(app) {
                 </div>
 
                 <form id="loginForm">
-                    <label for="studentId">Student ID or admin/staff email</label>
+                    <label for="studentId">Student ID</label>
                     <div class="input-container">
                         <i class="fa-solid fa-user"></i>
                         <input
                             type="text"
                             id="studentId"
-                            placeholder="Student ID or admin/staff email"
+                            placeholder="Student ID"
                             autocomplete="username"
                             required
                         >

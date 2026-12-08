@@ -12,7 +12,10 @@ import {
     getSubmittedVoterIds,
     installElectionPublicKey,
     removeIntrusionAlertsSubscription,
-    subscribeToIntrusionAlerts
+    subscribeToIntrusionAlerts,
+    removeElectionRealtimeSubscription,
+    subscribeToElectionTallyChanges,
+    subscribeToPublishedElectionResults
 } from "./supabase.js";
 import {
     clearElectionPrivateKey,
@@ -21,6 +24,63 @@ import {
 } from "./ballot-crypto.js";
 
 let intrusionAlertsChannel;
+let electionTallyChannel;
+let publishedResultsChannel;
+let electionTallyRunning = false;
+let electionTallyQueued = false;
+
+function refreshVisibleResults(app) {
+    const container = app.querySelector(
+        "#staffResultsContainer, #adminResultsContainer, #adminPublishedResults"
+    );
+    if (container) {
+        renderResults(container).catch((error) => {
+            container.textContent = `Unable to refresh live results: ${error.message}`;
+        });
+    }
+}
+
+async function publishLatestElectionTally(user) {
+    if (!hasUnlockedElectionPrivateKey()) {
+        return;
+    }
+    if (electionTallyRunning) {
+        electionTallyQueued = true;
+        return;
+    }
+
+    electionTallyRunning = true;
+    let retryQueuedUpdate = false;
+    try {
+        do {
+            electionTallyQueued = false;
+            const ballotCount = await getElectionBallotCount();
+            if (ballotCount > 0 && hasUnlockedElectionPrivateKey()) {
+                const result = await decryptAndPublishElectionResults(user);
+                if (!result.ok) {
+                    throw new Error(result.message);
+                }
+                const status = document.getElementById("electionKeyStatus");
+                if (status) {
+                    status.textContent = `Live tally updated for ${result.ballotCount} encrypted ballot(s).`;
+                }
+            }
+        } while (electionTallyQueued && hasUnlockedElectionPrivateKey());
+    } catch (error) {
+        retryQueuedUpdate = electionTallyQueued;
+        electionTallyQueued = false;
+        const status = document.getElementById("electionKeyStatus");
+        if (status) {
+            status.textContent = `Automatic live tally failed: ${error.message}`;
+        }
+        console.error(`Automatic live tally failed: ${error.message}`);
+    } finally {
+        electionTallyRunning = false;
+        if (retryQueuedUpdate && hasUnlockedElectionPrivateKey()) {
+            setTimeout(() => publishLatestElectionTally(user), 0);
+        }
+    }
+}
 
 function formatTime(iso) {
     return new Date(iso).toLocaleString();
@@ -136,6 +196,14 @@ export async function showAdmin(app, user, activeTab = "overview") {
 
     const tabContent = document.getElementById("adminTabContent");
 
+    if (!publishedResultsChannel) {
+        publishedResultsChannel = subscribeToPublishedElectionResults(
+            () => refreshVisibleResults(app),
+            (error) => console.error(error.message),
+            () => refreshVisibleResults(app)
+        );
+    }
+
     if (activeTab === "overview") {
         await renderOverviewTab(tabContent, app, user, isAdmin, candidates);
     } else if (activeTab === "audit") {
@@ -166,6 +234,20 @@ export async function showAdmin(app, user, activeTab = "overview") {
         (error) => console.error(error.message)
     );
 
+    if (isAdmin && hasUnlockedElectionPrivateKey() && !electionTallyChannel) {
+        electionTallyChannel = subscribeToElectionTallyChanges(
+            () => publishLatestElectionTally(user),
+            (error) => {
+                const status = document.getElementById("electionKeyStatus");
+                if (status) {
+                    status.textContent = `Automatic live tally connection failed: ${error.message}`;
+                }
+                console.error(error.message);
+            },
+            () => publishLatestElectionTally(user)
+        );
+    }
+
     document.querySelectorAll(".dismiss-alert-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
             try {
@@ -187,6 +269,16 @@ export async function showAdmin(app, user, activeTab = "overview") {
             await removeIntrusionAlertsSubscription(intrusionAlertsChannel);
             intrusionAlertsChannel = null;
         }
+        if (electionTallyChannel) {
+            await removeElectionRealtimeSubscription(electionTallyChannel);
+            electionTallyChannel = null;
+        }
+        if (publishedResultsChannel) {
+            await removeElectionRealtimeSubscription(publishedResultsChannel);
+            publishedResultsChannel = null;
+        }
+        electionTallyRunning = false;
+        electionTallyQueued = false;
         clearElectionPrivateKey();
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));

@@ -1,6 +1,10 @@
 import { renderVoting } from "./voting.js";
 import { renderCandidates, escapeHtml, SESSION_KEY } from "./candidates.js";
-import { getSupabaseClient } from "./supabase.js";
+import {
+    getSupabaseClient,
+    removeElectionRealtimeSubscription,
+    subscribeToPublishedElectionResults
+} from "./supabase.js";
 import { renderResults } from "./results.js";
 
 export function showDashboard(app, user) {
@@ -45,8 +49,11 @@ export function showDashboard(app, user) {
 
     const content = document.getElementById("portalContent");
     const tabs = document.querySelectorAll(".tab-btn");
+    let activeTab = "vote";
+    let resultsChannel;
 
     async function switchTab(tabName) {
+        activeTab = tabName;
         tabs.forEach((btn) =>
             btn.classList.toggle("active", btn.dataset.tab === tabName)
         );
@@ -57,10 +64,33 @@ export function showDashboard(app, user) {
             } else if (tabName === "candidates") {
                 await renderCandidates(content);
             } else if (tabName === "results") {
+                if (!resultsChannel) {
+                    resultsChannel = subscribeToPublishedElectionResults(
+                        () => {
+                            if (activeTab === "results") {
+                                renderResults(content).catch((error) => {
+                                    content.textContent = `Unable to refresh live results: ${error.message}`;
+                                });
+                            }
+                        },
+                        (error) => console.error(error.message),
+                        () => {
+                            if (activeTab === "results") {
+                                renderResults(content).catch((error) => {
+                                    content.textContent = `Unable to refresh live results: ${error.message}`;
+                                });
+                            }
+                        }
+                    );
+                }
                 await renderResults(content);
             }
         } catch (error) {
             content.textContent = `Unable to load election data: ${error.message}`;
+        }
+        if (tabName !== "results" && resultsChannel) {
+            await removeElectionRealtimeSubscription(resultsChannel);
+            resultsChannel = null;
         }
     }
 
@@ -73,6 +103,10 @@ export function showDashboard(app, user) {
         if (error) {
             alert(`Could not sign out from Supabase: ${error.message}`);
             return;
+        }
+        if (resultsChannel) {
+            await removeElectionRealtimeSubscription(resultsChannel);
+            resultsChannel = null;
         }
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));

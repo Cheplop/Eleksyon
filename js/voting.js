@@ -83,7 +83,7 @@ export async function renderVoting(container, user, onViewResults) {
                 ${ballotHtml}
                 <div class="form-actions">
                     <button type="submit" class="btn-primary" id="submitBallotBtn">
-                        <i class="fa-solid fa-lock"></i> Encrypt & Submit Official Ballot
+                        <i class="fa-solid fa-lock"></i> Submit Official Ballot
                     </button>
                 </div>
             </form>
