@@ -189,3 +189,187 @@ export function subscribeToIntrusionAlerts(onChange, onError) {
 export function removeIntrusionAlertsSubscription(channel) {
     return getSupabaseClient().removeChannel(channel);
 }
+
+function throwDatabaseError(action, error) {
+    if (error) {
+        throw new Error(`${action}: ${error.message}`);
+    }
+}
+
+export async function getElectionCandidates(includeInactive = false) {
+    let query = getSupabaseClient()
+        .from("election_candidates")
+        .select("id, name, position, party, platform, active")
+        .order("position", { ascending: true })
+        .order("name", { ascending: true })
+        .order("id", { ascending: true });
+    if (!includeInactive) {
+        query = query.eq("active", true);
+    }
+    const { data, error } = await query;
+    throwDatabaseError("Could not load election candidates", error);
+    return data;
+}
+
+export async function seedElectionCandidates(candidates) {
+    if (!candidates.length) {
+        return;
+    }
+    const { error } = await getSupabaseClient()
+        .from("election_candidates")
+        .insert(candidates);
+    throwDatabaseError("Could not migrate election candidates", error);
+}
+
+export async function insertElectionCandidate(candidate) {
+    const { data, error } = await getSupabaseClient()
+        .from("election_candidates")
+        .insert(candidate)
+        .select("id, name, position, party, platform")
+        .single();
+    throwDatabaseError("Could not add election candidate", error);
+    return data;
+}
+
+export async function deleteElectionCandidate(candidateId) {
+    const { error } = await getSupabaseClient()
+        .from("election_candidates")
+        .update({ active: false })
+        .eq("id", candidateId);
+    throwDatabaseError("Could not remove election candidate", error);
+}
+
+export async function getElectionPublicKey() {
+    const { data, error } = await getSupabaseClient()
+        .from("election_crypto_config")
+        .select("id, public_key")
+        .eq("id", "current")
+        .maybeSingle();
+    throwDatabaseError("Could not load the election encryption key", error);
+    return data;
+}
+
+export async function installElectionPublicKey(publicKey) {
+    const { error } = await getSupabaseClient()
+        .from("election_crypto_config")
+        .insert({ id: "current", public_key: publicKey });
+    throwDatabaseError("Could not publish the election public key", error);
+}
+
+export async function getEncryptedBallots() {
+    const pageSize = 500;
+    const ballots = [];
+    for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await getSupabaseClient()
+            .from("encrypted_ballots")
+            .select("id, key_id, algorithm, iv, wrapped_key, ciphertext")
+            .order("id", { ascending: true })
+            .range(offset, offset + pageSize - 1);
+        throwDatabaseError("Could not load encrypted ballots", error);
+        ballots.push(...data);
+        if (data.length < pageSize) {
+            break;
+        }
+    }
+    return ballots.map((ballot) => ({
+        id: ballot.id,
+        keyId: ballot.key_id,
+        algorithm: ballot.algorithm,
+        iv: ballot.iv,
+        wrappedKey: ballot.wrapped_key,
+        ciphertext: ballot.ciphertext
+    }));
+}
+
+export async function sendEncryptedBallot(ballot) {
+    const { error } = await getSupabaseClient().rpc("submit_encrypted_ballot", {
+        p_key_id: "current",
+        p_algorithm: ballot.algorithm,
+        p_iv: ballot.iv,
+        p_wrapped_key: ballot.wrappedKey,
+        p_ciphertext: ballot.ciphertext
+    });
+    throwDatabaseError("Could not submit the encrypted ballot", error);
+}
+
+export async function hasSubmittedBallot(userId) {
+    const { data, error } = await getSupabaseClient()
+        .from("submitted_voters")
+        .select("user_id")
+        .eq("user_id", userId)
+        .maybeSingle();
+    throwDatabaseError("Could not check whether this account has voted", error);
+    return Boolean(data);
+}
+
+export async function getSubmittedVoterIds() {
+    const pageSize = 500;
+    const voters = [];
+    for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await getSupabaseClient()
+            .from("submitted_voters")
+            .select("user_id")
+            .order("user_id", { ascending: true })
+            .range(offset, offset + pageSize - 1);
+        throwDatabaseError("Could not load voter participation status", error);
+        voters.push(...data.map((row) => row.user_id));
+        if (data.length < pageSize) {
+            break;
+        }
+    }
+    return voters;
+}
+
+export async function getElectionBallotCount() {
+    const { data: count, error } = await getSupabaseClient()
+        .rpc("get_election_ballot_count");
+    throwDatabaseError("Could not load the ballot count", error);
+    return count || 0;
+}
+
+export async function getPublishedElectionResults() {
+    const { data, error } = await getSupabaseClient()
+        .from("election_results")
+        .select("ballot_count, counts, published_at")
+        .eq("id", "current")
+        .maybeSingle();
+    throwDatabaseError("Could not load published election results", error);
+    return data || { ballot_count: 0, counts: {}, published_at: null };
+}
+
+export async function publishElectionResults(ballotCount, counts) {
+    const { data: userData, error: userError } = await getSupabaseClient().auth.getUser();
+    throwDatabaseError("Could not verify the administrator publishing results", userError);
+    if (!userData.user) {
+        throw new Error("Could not verify the administrator publishing results: no active user.");
+    }
+    const { error } = await getSupabaseClient()
+        .from("election_results")
+        .upsert(
+            {
+                id: "current",
+                ballot_count: ballotCount,
+                counts,
+                published_at: new Date().toISOString(),
+                published_by: userData.user.id
+            },
+            { onConflict: "id" }
+        );
+    throwDatabaseError("Could not publish the election results", error);
+}
+
+export async function resetSupabaseElectionVotes() {
+    const { error } = await getSupabaseClient().rpc("reset_election_ballots");
+    throwDatabaseError("Could not reset election ballots", error);
+}
+
+export async function restoreElectionSnapshot(snapshot) {
+    const { error } = await getSupabaseClient().rpc("restore_election_snapshot", {
+        p_candidates: snapshot.candidates,
+        p_ballots: snapshot.ballots,
+        p_voters: snapshot.submittedVoters,
+        p_results: snapshot.results,
+        p_public_key: snapshot.publicKey
+    });
+    throwDatabaseError("Could not restore the shared election database", error);
+}

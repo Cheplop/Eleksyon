@@ -51,12 +51,16 @@ export function showDashboard(app, user) {
             btn.classList.toggle("active", btn.dataset.tab === tabName)
         );
 
-        if (tabName === "vote") {
-            await renderVoting(content, user, () => switchTab("results"));
-        } else if (tabName === "candidates") {
-            renderCandidates(content);
-        } else if (tabName === "results") {
-            await renderResults(content);
+        try {
+            if (tabName === "vote") {
+                await renderVoting(content, user, () => switchTab("results"));
+            } else if (tabName === "candidates") {
+                await renderCandidates(content);
+            } else if (tabName === "results") {
+                await renderResults(content);
+            }
+        } catch (error) {
+            content.textContent = `Unable to load election data: ${error.message}`;
         }
     }
 

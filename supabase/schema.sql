@@ -226,3 +226,364 @@ begin
     end if;
 end
 $$;
+
+create table if not exists public.election_candidates (
+    id text primary key,
+    name text not null check (char_length(trim(name)) between 2 and 120),
+    position text not null check (position in ('President', 'Vice President', 'Secretary', 'Treasurer')),
+    party text not null check (char_length(trim(party)) between 1 and 120),
+    platform text not null check (char_length(trim(platform)) <= 1000),
+    active boolean not null default true,
+    created_at timestamptz not null default now()
+);
+
+alter table public.election_candidates enable row level security;
+
+drop policy if exists "Authenticated users can read election candidates"
+    on public.election_candidates;
+create policy "Authenticated users can read election candidates"
+    on public.election_candidates
+    for select
+    to authenticated
+    using (true);
+
+drop policy if exists "Admins can manage election candidates"
+    on public.election_candidates;
+create policy "Admins can manage election candidates"
+    on public.election_candidates
+    for all
+    to authenticated
+    using ((select public.is_election_admin()))
+    with check ((select public.is_election_admin()));
+
+revoke all on public.election_candidates from anon, authenticated;
+grant select, insert, update, delete on public.election_candidates to authenticated;
+
+create table if not exists public.election_crypto_config (
+    id text primary key check (id = 'current'),
+    public_key jsonb not null,
+    created_at timestamptz not null default now(),
+    created_by uuid references auth.users (id) on delete set null default auth.uid()
+);
+
+alter table public.election_crypto_config enable row level security;
+
+drop policy if exists "Authenticated users can read election public key"
+    on public.election_crypto_config;
+create policy "Authenticated users can read election public key"
+    on public.election_crypto_config
+    for select
+    to authenticated
+    using (true);
+
+drop policy if exists "Admins can install election public key"
+    on public.election_crypto_config;
+create policy "Admins can install election public key"
+    on public.election_crypto_config
+    for insert
+    to authenticated
+    with check ((select public.is_election_admin()));
+
+revoke all on public.election_crypto_config from anon, authenticated;
+grant select, insert on public.election_crypto_config to authenticated;
+
+create table if not exists public.submitted_voters (
+    user_id uuid primary key references auth.users (id) on delete cascade
+);
+
+alter table public.submitted_voters enable row level security;
+
+drop policy if exists "Users can read their own vote status or staff can read all"
+    on public.submitted_voters;
+create policy "Users can read their own vote status or staff can read all"
+    on public.submitted_voters
+    for select
+    to authenticated
+    using ((select auth.uid()) = user_id or (select public.is_election_staff()));
+
+revoke all on public.submitted_voters from anon, authenticated;
+grant select on public.submitted_voters to authenticated;
+
+create or replace function public.get_election_ballot_count()
+returns integer
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+    select count(*)::integer
+    from public.submitted_voters;
+$$;
+
+revoke all on function public.get_election_ballot_count() from public, anon;
+grant execute on function public.get_election_ballot_count() to authenticated;
+
+create table if not exists public.encrypted_ballots (
+    id uuid primary key default gen_random_uuid(),
+    key_id text not null references public.election_crypto_config (id),
+    algorithm text not null check (algorithm = 'AES-256-GCM+RSA-OAEP-SHA-256'),
+    iv text not null check (char_length(iv) = 16),
+    wrapped_key text not null check (char_length(wrapped_key) = 512),
+    ciphertext text not null check (char_length(ciphertext) <= 10000)
+);
+
+alter table public.encrypted_ballots enable row level security;
+
+drop policy if exists "Admins can read encrypted ballots"
+    on public.encrypted_ballots;
+create policy "Admins can read encrypted ballots"
+    on public.encrypted_ballots
+    for select
+    to authenticated
+    using ((select public.is_election_admin()));
+
+revoke all on public.encrypted_ballots from anon, authenticated;
+grant select on public.encrypted_ballots to authenticated;
+
+create table if not exists public.election_results (
+    id text primary key check (id = 'current'),
+    ballot_count integer not null check (ballot_count >= 0),
+    counts jsonb not null,
+    published_at timestamptz not null default now(),
+    published_by uuid references auth.users (id) on delete set null
+);
+
+create or replace function public.clear_published_election_results()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    delete from public.election_results;
+    return null;
+end;
+$$;
+
+drop trigger if exists clear_results_after_candidate_change
+    on public.election_candidates;
+create trigger clear_results_after_candidate_change
+    after insert or update on public.election_candidates
+    for each statement execute procedure public.clear_published_election_results();
+
+alter table public.election_results enable row level security;
+
+drop policy if exists "Authenticated users can read published results"
+    on public.election_results;
+create policy "Authenticated users can read published results"
+    on public.election_results
+    for select
+    to authenticated
+    using (true);
+
+drop policy if exists "Admins can publish election results"
+    on public.election_results;
+create policy "Admins can publish election results"
+    on public.election_results
+    for all
+    to authenticated
+    using ((select public.is_election_admin()))
+    with check ((select public.is_election_admin()));
+
+revoke all on public.election_results from anon, authenticated;
+grant select, insert, update, delete on public.election_results to authenticated;
+
+create or replace function public.submit_encrypted_ballot(
+    p_key_id text,
+    p_algorithm text,
+    p_iv text,
+    p_wrapped_key text,
+    p_ciphertext text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    voter_id uuid := auth.uid();
+begin
+    if voter_id is null or not exists (
+        select 1
+        from public.profiles
+        where id = voter_id
+          and role = 'student'
+          and status = 'approved'
+    ) then
+        raise exception 'Only approved student voters can submit a ballot';
+    end if;
+
+    if p_key_id is distinct from 'current'
+       or p_algorithm is distinct from 'AES-256-GCM+RSA-OAEP-SHA-256'
+       or char_length(coalesce(p_iv, '')) <> 16
+       or char_length(coalesce(p_wrapped_key, '')) <> 512
+       or char_length(coalesce(p_ciphertext, '')) not between 1 and 10000
+       or not exists (
+           select 1
+           from public.election_crypto_config
+           where id = p_key_id
+       ) then
+        raise exception 'Invalid encrypted ballot or election key';
+    end if;
+
+    insert into public.submitted_voters (user_id)
+    values (voter_id);
+
+    insert into public.encrypted_ballots (key_id, algorithm, iv, wrapped_key, ciphertext)
+    values (p_key_id, p_algorithm, p_iv, p_wrapped_key, p_ciphertext);
+
+    delete from public.election_results;
+exception
+    when unique_violation then
+        raise exception using
+            message = 'A ballot has already been submitted for this account',
+            errcode = '23505';
+end;
+$$;
+
+revoke all on function public.submit_encrypted_ballot(text, text, text, text, text)
+    from public, anon;
+grant execute on function public.submit_encrypted_ballot(text, text, text, text, text)
+    to authenticated;
+
+create or replace function public.reset_election_ballots()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if not (select public.is_election_admin()) then
+        raise exception 'Only Administrators can reset election ballots';
+    end if;
+
+    delete from public.encrypted_ballots;
+    delete from public.submitted_voters;
+    delete from public.election_results;
+end;
+$$;
+
+revoke all on function public.reset_election_ballots() from public, anon;
+grant execute on function public.reset_election_ballots() to authenticated;
+
+create or replace function public.restore_election_snapshot(
+    p_candidates jsonb,
+    p_ballots jsonb,
+    p_voters jsonb,
+    p_results jsonb,
+    p_public_key jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if not (select public.is_election_admin()) then
+        raise exception 'Only Administrators can restore election data';
+    end if;
+
+    if jsonb_typeof(p_candidates) <> 'array'
+       or jsonb_typeof(p_ballots) <> 'array'
+       or jsonb_typeof(p_voters) <> 'array'
+       or jsonb_typeof(p_results) <> 'object'
+       or (p_public_key is not null and jsonb_typeof(p_public_key) not in ('object', 'null')) then
+        raise exception 'Invalid election backup data';
+    end if;
+
+    if not exists (
+        select 1
+        from public.election_crypto_config
+        where id = 'current'
+    ) then
+        if coalesce(jsonb_typeof(p_public_key) = 'object', false) then
+            insert into public.election_crypto_config (id, public_key, created_by)
+            values ('current', p_public_key, auth.uid());
+        elsif jsonb_array_length(p_ballots) > 0 then
+            raise exception 'The backup contains ballots but no election public key';
+        end if;
+    elsif coalesce(jsonb_typeof(p_public_key) = 'object', false) and not exists (
+        select 1
+        from public.election_crypto_config
+        where id = 'current'
+          and public_key = p_public_key
+    ) then
+        raise exception 'The backup encryption key does not match this election';
+    end if;
+
+    delete from public.encrypted_ballots;
+    delete from public.submitted_voters;
+    delete from public.election_results;
+    delete from public.election_candidates;
+
+    insert into public.election_candidates (id, name, position, party, platform, active)
+    select c.id, c.name, c.position, c.party, c.platform, coalesce(c.active, true)
+    from jsonb_to_recordset(p_candidates) as c(
+        id text,
+        name text,
+        position text,
+        party text,
+        platform text,
+        active boolean
+    );
+
+    insert into public.submitted_voters (user_id)
+    select value::uuid
+    from jsonb_array_elements_text(p_voters);
+
+    insert into public.encrypted_ballots (
+        id, key_id, algorithm, iv, wrapped_key, ciphertext
+    )
+    select b.id, b.key_id, b.algorithm, b.iv, b.wrapped_key, b.ciphertext
+    from jsonb_to_recordset(p_ballots) as b(
+        id uuid,
+        key_id text,
+        algorithm text,
+        iv text,
+        wrapped_key text,
+        ciphertext text
+    );
+
+    if (p_results ->> 'published_at') is not null then
+        insert into public.election_results (
+            id, ballot_count, counts, published_at, published_by
+        )
+        values (
+            'current',
+            (p_results ->> 'ballot_count')::integer,
+            p_results -> 'counts',
+            (p_results ->> 'published_at')::timestamptz,
+            auth.uid()
+        );
+    end if;
+end;
+$$;
+
+revoke all on function public.restore_election_snapshot(jsonb, jsonb, jsonb, jsonb, jsonb)
+    from public, anon;
+grant execute on function public.restore_election_snapshot(jsonb, jsonb, jsonb, jsonb, jsonb)
+    to authenticated;
+
+do $$
+declare
+    table_name text;
+begin
+    if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+        foreach table_name in array array['election_candidates', 'election_results']
+        loop
+            if not exists (
+                select 1
+                from pg_publication_tables
+                where pubname = 'supabase_realtime'
+                  and schemaname = 'public'
+                  and tablename = table_name
+            ) then
+                execute format(
+                    'alter publication supabase_realtime add table public.%I',
+                    table_name
+                );
+            end if;
+        end loop;
+    end if;
+end
+$$;

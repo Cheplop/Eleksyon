@@ -1,8 +1,12 @@
-import { getResultsByPosition, getVotes, escapeHtml } from "./candidates.js";
+import { getResultsByPosition, escapeHtml } from "./candidates.js";
+import { getElectionBallotCount, getPublishedElectionResults } from "./supabase.js";
 
 export async function renderResults(container) {
     const results = await getResultsByPosition();
-    const totalBallots = getVotes().length;
+    const [totalBallots, published] = await Promise.all([
+        getElectionBallotCount(),
+        getPublishedElectionResults()
+    ]);
 
     const groupsHtml = results
         .map((group) => {
@@ -18,6 +22,7 @@ export async function renderResults(container) {
                                 <div>
                                     <strong>${escapeHtml(c.name)}</strong>
                                     <span class="party-badge">${escapeHtml(c.party)}</span>
+                                    ${c.active ? "" : '<span class="status-badge status-muted">Withdrawn</span>'}
                                     ${isLeading ? '<span class="leading-badge">Leading</span>' : ""}
                                 </div>
                                 <span class="result-count">${c.votes} vote${c.votes === 1 ? "" : "s"} (${c.percent}%)</span>
@@ -43,12 +48,16 @@ export async function renderResults(container) {
         <div class="portal-card">
             <div class="results-header">
                 <div>
-                    <h2>Live Election Results</h2>
-                    <p class="portal-subtitle">Unofficial tally decrypted and counted automatically from cast ballots.</p>
+                    <h2>Published Election Results</h2>
+                    <p class="portal-subtitle">
+                        ${published.published_at
+                            ? `Tally published ${escapeHtml(new Date(published.published_at).toLocaleString())} from ${published.ballot_count} ballot(s); ${totalBallots} ballot(s) have been submitted.`
+                            : "Results will appear after an Administrator decrypts and publishes the tally."}
+                    </p>
                 </div>
                 <div class="ballot-counter">
-                    <strong>${totalBallots}</strong>
-                    <span>Total Ballots Cast</span>
+                    <strong>${published.published_at ? published.ballot_count : totalBallots}</strong>
+                    <span>${published.published_at ? "Ballots in Published Tally" : "Total Ballots Cast"}</span>
                 </div>
             </div>
             ${groupsHtml || "<p>No results to display yet.</p>"}

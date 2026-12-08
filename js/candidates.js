@@ -1,12 +1,31 @@
 import {
     createIntrusionAlert,
+    deleteElectionCandidate,
     dismissSupabaseIntrusionAlert,
+    getElectionCandidates,
+    getElectionPublicKey,
+    getEncryptedBallots,
     getIntrusionAlerts as getSupabaseIntrusionAlerts,
+    getPublishedElectionResults,
+    hasSubmittedBallot,
+    insertElectionCandidate,
     getProfileById,
     getSupabaseClient,
     isSupabaseConfigured,
+    publishElectionResults,
+    resetSupabaseElectionVotes,
+    seedElectionCandidates,
+    sendEncryptedBallot,
+    getSubmittedVoterIds,
+    restoreElectionSnapshot,
     restoreSupabaseIntrusionAlerts
 } from "./supabase.js";
+import {
+    decryptBallot,
+    encryptBallot,
+    hasUnlockedElectionPrivateKey,
+    unlockElectionPrivateKey
+} from "./ballot-crypto.js";
 
 export const POSITIONS = [
     "President",
@@ -19,11 +38,9 @@ export const SESSION_KEY = "eleksyon_v2_session";
 
 const KEYS = {
     CANDIDATES: "eleksyon_v2_candidates",
-    VOTES: "eleksyon_v2_votes",
     AUDIT: "eleksyon_v2_audit",
     LEGACY_ALERTS: "eleksyon_v2_alerts",
-    LOCKOUTS: "eleksyon_v2_lockouts",
-    AES_KEY: "eleksyon_v2_aes_key"
+    LOCKOUTS: "eleksyon_v2_lockouts"
 };
 
 const MAX_FAILED_ATTEMPTS = 5;
@@ -39,24 +56,6 @@ export function escapeHtml(text) {
     const div = document.createElement("div");
     div.textContent = text ?? "";
     return div.innerHTML;
-}
-
-function bytesToBase64(bytes) {
-    let binary = "";
-    const arr = new Uint8Array(bytes);
-    for (let i = 0; i < arr.length; i++) {
-        binary += String.fromCharCode(arr[i]);
-    }
-    return btoa(binary);
-}
-
-function base64ToBytes(b64) {
-    const binary = atob(b64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-        bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
 }
 
 // --- Security Feature #8: Input Validation & SQL Injection Detection ---
@@ -86,58 +85,6 @@ export function validatePasswordStrength(password) {
     };
     const valid = Object.values(checks).every(Boolean);
     return { valid, checks };
-}
-
-// --- Security Feature #6: AES-256-GCM Encryption ---
-async function getOrCreateAesKey() {
-    const saved = localStorage.getItem(KEYS.AES_KEY);
-    if (saved) {
-        const jwk = JSON.parse(saved);
-        return crypto.subtle.importKey(
-            "jwk",
-            jwk,
-            { name: "AES-GCM" },
-            true,
-            ["encrypt", "decrypt"]
-        );
-    }
-
-    const key = await crypto.subtle.generateKey(
-        { name: "AES-GCM", length: 256 },
-        true,
-        ["encrypt", "decrypt"]
-    );
-    const jwk = await crypto.subtle.exportKey("jwk", key);
-    localStorage.setItem(KEYS.AES_KEY, JSON.stringify(jwk));
-    return key;
-}
-
-async function encryptAES(plainText) {
-    const key = await getOrCreateAesKey();
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const encoded = new TextEncoder().encode(plainText);
-    const cipherBuf = await crypto.subtle.encrypt(
-        { name: "AES-GCM", iv },
-        key,
-        encoded
-    );
-    return {
-        algorithm: "AES-256-GCM",
-        iv: bytesToBase64(iv),
-        ciphertext: bytesToBase64(cipherBuf)
-    };
-}
-
-async function decryptAES(payload) {
-    const key = await getOrCreateAesKey();
-    const iv = base64ToBytes(payload.iv);
-    const cipherBytes = base64ToBytes(payload.ciphertext);
-    const plainBuf = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv },
-        key,
-        cipherBytes
-    );
-    return new TextDecoder().decode(plainBuf);
 }
 
 // --- Security Features #4 & #5: Audit Log & Intrusion Alerts ---
@@ -237,7 +184,6 @@ export function unlockUserAccount(studentId, actor) {
 
 // --- Initial Data Seeding ---
 export async function initData() {
-    await getOrCreateAesKey();
     localStorage.removeItem("eleksyon_v2_users");
 
     if (!localStorage.getItem(KEYS.CANDIDATES)) {
@@ -302,9 +248,6 @@ export async function initData() {
         localStorage.setItem(KEYS.CANDIDATES, JSON.stringify(defaultCandidates));
     }
 
-    if (!localStorage.getItem(KEYS.VOTES)) {
-        localStorage.setItem(KEYS.VOTES, JSON.stringify([]));
-    }
     if (!localStorage.getItem(KEYS.LOCKOUTS)) {
         localStorage.setItem(KEYS.LOCKOUTS, JSON.stringify({}));
     }
@@ -527,8 +470,49 @@ export async function authenticateUser(loginId, password) {
 }
 
 // --- Candidates (RBAC Protected) ---
-export function getCandidates() {
-    return JSON.parse(localStorage.getItem(KEYS.CANDIDATES) || "[]");
+export async function getCandidates() {
+    const candidates = await getElectionCandidates();
+    return candidates.map(({ id, name, position, party, platform }) => ({
+        id,
+        name,
+        position,
+        party,
+        platform
+    }));
+}
+
+export async function migrateLegacyElectionCandidates(actor) {
+    if (actor?.role !== "admin") {
+        return;
+    }
+
+    const savedCandidates = localStorage.getItem(KEYS.CANDIDATES);
+    if (!savedCandidates) {
+        return;
+    }
+
+    let candidates;
+    try {
+        candidates = JSON.parse(savedCandidates);
+    } catch {
+        throw new Error("Could not read locally saved candidates for database migration.");
+    }
+    if (!Array.isArray(candidates)) {
+        throw new Error("Locally saved candidates have an invalid format and were not migrated.");
+    }
+
+    if (!(await getElectionCandidates(true)).length) {
+        await seedElectionCandidates(
+            candidates.map(({ id, name, position, party, platform }) => ({
+                id,
+                name,
+                position,
+                party,
+                platform
+            }))
+        );
+    }
+    localStorage.removeItem(KEYS.CANDIDATES);
 }
 
 export async function addCandidate({ name, position, party, platform }, actor) {
@@ -556,18 +540,15 @@ export async function addCandidate({ name, position, party, platform }, actor) {
         };
     }
 
-    const candidates = getCandidates();
-    const newCandidate = {
-        id: "c" + Date.now(),
+    const candidate = await insertElectionCandidate({
+        id: "c" + crypto.randomUUID(),
         name: name.trim(),
         position,
         party: party.trim() || "Independent",
         platform: platform.trim() || "No platform provided."
-    };
-    candidates.push(newCandidate);
-    localStorage.setItem(KEYS.CANDIDATES, JSON.stringify(candidates));
-    addAuditLog(actor.studentId, "CANDIDATE_ADDED", `Added ${newCandidate.name} (${newCandidate.position}).`);
-    return { ok: true, candidate: newCandidate };
+    });
+    addAuditLog(actor.studentId, "CANDIDATE_ADDED", `Added ${candidate.name} (${candidate.position}).`);
+    return { ok: true, candidate };
 }
 
 export async function deleteCandidate(id, actor) {
@@ -575,38 +556,35 @@ export async function deleteCandidate(id, actor) {
         await addIntrusionAlert("PRIVILEGE_ESCALATION", "HIGH", actor?.studentId, "Non-admin attempted to delete a candidate.");
         return { ok: false, message: "Access Denied: Only Administrators can remove candidates." };
     }
-    const existing = getCandidates().find((c) => c.id === id);
-    const candidates = getCandidates().filter((c) => c.id !== id);
-    localStorage.setItem(KEYS.CANDIDATES, JSON.stringify(candidates));
+    const existing = (await getElectionCandidates(true)).find((candidate) => candidate.id === id);
+    await deleteElectionCandidate(id);
     addAuditLog(actor.studentId, "CANDIDATE_REMOVED", `Removed candidate ${existing?.name || id}.`);
     return { ok: true };
 }
 
 // --- Encrypted Votes & Results ---
-export function getVotes() {
-    return JSON.parse(localStorage.getItem(KEYS.VOTES) || "[]");
+export async function getVotes() {
+    return getEncryptedBallots();
 }
 
-export function hasUserVoted(studentId) {
-    return getVotes().some((v) => v.studentId === studentId);
+export async function hasUserVoted(userId) {
+    return hasSubmittedBallot(userId);
 }
 
-export async function submitBallot(studentId, selections) {
-    if (hasUserVoted(studentId)) {
-        addAuditLog(studentId, "DUPLICATE_VOTE_BLOCKED", "Blocked repeat ballot submission.", "BLOCKED");
+export async function submitBallot(userId, selections, auditActor = userId) {
+    if (await hasUserVoted(userId)) {
+        addAuditLog(auditActor, "DUPLICATE_VOTE_BLOCKED", "Blocked repeat ballot submission.", "BLOCKED");
         return { ok: false, message: "You have already voted." };
     }
 
-    const encryptedBallot = await encryptAES(JSON.stringify(selections));
-    const votes = getVotes();
-    votes.push({
-        id: "b" + Date.now(),
-        studentId,
-        encryptedBallot,
-        timestamp: new Date().toISOString()
-    });
-    localStorage.setItem(KEYS.VOTES, JSON.stringify(votes));
-    addAuditLog(studentId, "BALLOT_CAST", "Submitted AES-256-GCM encrypted official ballot.");
+    const config = await getElectionPublicKey();
+    if (!config) {
+        return { ok: false, message: "The election encryption key has not been set up by an Administrator yet." };
+    }
+
+    const encryptedBallot = await encryptBallot(selections, config.public_key);
+    await sendEncryptedBallot(encryptedBallot);
+    addAuditLog(auditActor, "BALLOT_CAST", "Submitted AES-256-GCM encrypted official ballot.");
     return { ok: true };
 }
 
@@ -615,46 +593,31 @@ export async function resetVotes(actor) {
         await addIntrusionAlert("PRIVILEGE_ESCALATION", "HIGH", actor?.studentId, "Non-admin attempted to reset all votes.");
         return { ok: false, message: "Access Denied: Only Administrators can reset votes." };
     }
-    localStorage.setItem(KEYS.VOTES, JSON.stringify([]));
+    await resetSupabaseElectionVotes();
     addAuditLog(actor.studentId, "VOTES_RESET", "Cleared all cast ballots.", "ALERT");
     return { ok: true };
 }
 
 export async function getResultsByPosition() {
-    const candidates = getCandidates();
-    const votes = getVotes();
-
-    const decryptedBallots = [];
-    for (const vote of votes) {
-        try {
-            const plain = await decryptAES(vote.encryptedBallot);
-            decryptedBallots.push(JSON.parse(plain));
-        } catch {
-            // Skip corrupted ballot records
-        }
-    }
+    const [candidates, published] = await Promise.all([
+        getElectionCandidates(true),
+        getPublishedElectionResults()
+    ]);
 
     return POSITIONS.map((position) => {
-        const posCandidates = candidates.filter((c) => c.position === position);
-        const counts = {};
-        posCandidates.forEach((c) => (counts[c.id] = 0));
-
-        let totalForPosition = 0;
-        decryptedBallots.forEach((selections) => {
-            const chosenId = selections[position];
-            if (chosenId && counts[chosenId] !== undefined) {
-                counts[chosenId]++;
-                totalForPosition++;
-            }
-        });
-
+        const posCandidates = candidates.filter((candidate) => candidate.position === position);
+        const counts = published.counts?.[position] || {};
+        const totalForPosition = Object.values(counts).reduce(
+            (total, count) => total + count,
+            0
+        );
         const ranked = posCandidates
-            .map((c) => ({
-                ...c,
-                votes: counts[c.id],
+            .map((candidate) => ({
+                ...candidate,
+                votes: counts[candidate.id] || 0,
                 percent:
                     totalForPosition > 0
-                        ? Math.round((counts[c.id] / totalForPosition) * 100)
+                        ? Math.round(((counts[candidate.id] || 0) / totalForPosition) * 100)
                         : 0
             }))
             .sort((a, b) => b.votes - a.votes);
@@ -663,24 +626,90 @@ export async function getResultsByPosition() {
     });
 }
 
+export async function unlockElectionPrivateKeyFromFile(fileContent, passphrase) {
+    const config = await getElectionPublicKey();
+    if (!config) {
+        throw new Error("Generate the election keypair before unlocking a private key.");
+    }
+    await unlockElectionPrivateKey(fileContent, passphrase, config.public_key);
+}
+
+export async function decryptAndPublishElectionResults(actor) {
+    if (actor?.role !== "admin") {
+        return { ok: false, message: "Only Administrators can decrypt and publish election results." };
+    }
+    if (!hasUnlockedElectionPrivateKey()) {
+        return { ok: false, message: "Unlock the election private key before publishing results." };
+    }
+
+    const [config, ballots, candidates] = await Promise.all([
+        getElectionPublicKey(),
+        getEncryptedBallots(),
+        getElectionCandidates(true)
+    ]);
+    if (!config) {
+        return { ok: false, message: "The election encryption key has not been set up yet." };
+    }
+
+    const candidatesById = new Map(candidates.map((candidate) => [candidate.id, candidate]));
+    const counts = Object.fromEntries(POSITIONS.map((position) => [position, {}]));
+    for (const candidate of candidates) {
+        counts[candidate.position][candidate.id] = 0;
+    }
+
+    for (const ballot of ballots) {
+        if (ballot.keyId !== config.id) {
+            throw new Error(`Ballot ${ballot.id} uses an unknown election key.`);
+        }
+        let selections;
+        try {
+            selections = await decryptBallot(ballot);
+        } catch (error) {
+            throw new Error(`Could not decrypt ballot ${ballot.id}: ${error.message}`);
+        }
+        if (!selections || typeof selections !== "object" || Array.isArray(selections)) {
+            throw new Error(`Ballot ${ballot.id} contains invalid selections; results were not published.`);
+        }
+        for (const [position, candidateId] of Object.entries(selections)) {
+            const candidate = candidatesById.get(candidateId);
+            if (!candidate || candidate.position !== position) {
+                throw new Error(`Ballot ${ballot.id} contains an invalid candidate selection; results were not published.`);
+            }
+            counts[position][candidateId]++;
+        }
+    }
+
+    await publishElectionResults(ballots.length, counts);
+    return { ok: true, ballotCount: ballots.length };
+}
+
 // --- Security Feature #7: Backup & Restore ---
 export async function exportBackupData(actor) {
     if (actor?.role !== "admin") {
         return { ok: false, message: "Access Denied: Only Administrators can create backups." };
     }
 
-    const alerts = await getIntrusionAlerts();
+    const [alerts, candidates, ballots, submittedVoters, results, cryptoConfig] = await Promise.all([
+        getIntrusionAlerts(),
+        getElectionCandidates(true),
+        getVotes(),
+        getSubmittedVoterIds(),
+        getPublishedElectionResults(),
+        getElectionPublicKey()
+    ]);
     const payload = {
-        version: "eleksyon-v2",
+        version: "eleksyon-v3",
         exportedAt: new Date().toISOString(),
         exportedBy: actor.studentId,
         data: {
-            candidates: getCandidates(),
-            votes: getVotes(),
+            candidates,
+            ballots,
+            submittedVoters,
+            results,
+            publicKey: cryptoConfig?.public_key || null,
             audit: getAuditLogs(),
             alerts,
-            lockouts: getLockouts(),
-            aesKey: JSON.parse(localStorage.getItem(KEYS.AES_KEY) || "null")
+            lockouts: getLockouts()
         }
     };
 
@@ -701,22 +730,42 @@ export async function restoreBackupData(jsonText, actor) {
     }
 
     if (
-        parsed?.version !== "eleksyon-v2" ||
+        parsed?.version !== "eleksyon-v3" ||
         !parsed?.data ||
         !Array.isArray(parsed.data.candidates) ||
-        !Array.isArray(parsed.data.votes) ||
-        (parsed.data.alerts !== undefined && !Array.isArray(parsed.data.alerts)) ||
-        !parsed.data.aesKey
+        !Array.isArray(parsed.data.ballots) ||
+        !Array.isArray(parsed.data.submittedVoters) ||
+        !parsed.data.results ||
+        (parsed.data.publicKey !== null && typeof parsed.data.publicKey !== "object") ||
+        (parsed.data.alerts !== undefined && !Array.isArray(parsed.data.alerts))
     ) {
-        return { ok: false, message: "Invalid or corrupted ELEKSYON 2026 backup file." };
+        if (parsed?.version === "eleksyon-v2") {
+            return {
+                ok: false,
+                message: "This backup contains browser-local ballots encrypted with a local-only AES key. It cannot be safely restored to the shared election database."
+            };
+        }
+        return { ok: false, message: "Invalid or corrupted ELEKSYON 2026 database backup file." };
     }
 
+    await restoreElectionSnapshot({
+        candidates: parsed.data.candidates,
+        ballots: parsed.data.ballots.map((ballot) => ({
+            id: ballot.id,
+            key_id: ballot.keyId,
+            algorithm: ballot.algorithm,
+            iv: ballot.iv,
+            wrapped_key: ballot.wrappedKey,
+            ciphertext: ballot.ciphertext
+        })),
+        submittedVoters: parsed.data.submittedVoters,
+        results: parsed.data.results,
+        publicKey: parsed.data.publicKey
+    });
     await restoreSupabaseIntrusionAlerts(parsed.data.alerts || []);
-    localStorage.setItem(KEYS.AES_KEY, JSON.stringify(parsed.data.aesKey));
-    localStorage.setItem(KEYS.CANDIDATES, JSON.stringify(parsed.data.candidates));
-    localStorage.setItem(KEYS.VOTES, JSON.stringify(parsed.data.votes));
     localStorage.setItem(KEYS.AUDIT, JSON.stringify(parsed.data.audit || []));
     localStorage.setItem(KEYS.LOCKOUTS, JSON.stringify(parsed.data.lockouts || {}));
+    localStorage.removeItem(KEYS.CANDIDATES);
 
     addAuditLog(
         actor.studentId,
@@ -727,8 +776,8 @@ export async function restoreBackupData(jsonText, actor) {
 }
 
 // --- Candidates View Renderer ---
-export function renderCandidates(container) {
-    const candidates = getCandidates();
+export async function renderCandidates(container) {
+    const candidates = await getCandidates();
 
     const sectionsHtml = POSITIONS.map((position) => {
         const list = candidates.filter((c) => c.position === position);

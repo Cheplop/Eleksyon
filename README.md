@@ -4,16 +4,17 @@ Eleksyon is an online voting system for university students.
 
 ## Supabase account setup
 
-Account authentication, profiles, and intrusion alerts use Supabase. Candidate
-data, ballots, audit logs, and lockouts still use this browser's localStorage.
+Account authentication, profiles, candidates, encrypted ballots, published
+results, and intrusion alerts use Supabase. Audit logs and account lockouts
+remain in this browser's localStorage.
 
 1. Create a Supabase project.
 2. In the Supabase SQL Editor, run the latest
    [`supabase/schema.sql`](./supabase/schema.sql), even if you previously ran an
    earlier version of it.
    Existing profiles are preserved as approved; new registrations are pending
-   until an administrator approves them. The schema also creates the shared
-   intrusion-alert table and enables live alert updates for election staff.
+   until an administrator approves them. The schema also creates shared
+   candidate, ballot, results, and intrusion-alert tables with access policies.
 3. In Supabase Authentication settings, disable email confirmation for this
    classroom demo. Student IDs map to synthetic addresses at `eleksyon.app`,
    so student confirmation emails cannot be delivered.
@@ -45,6 +46,29 @@ data, ballots, audit logs, and lockouts still use this browser's localStorage.
    student profile. The database trigger rejects reserved usernames and never
    trusts a role or account type sent by the browser, preventing someone from
    registering as admin/staff.
+
+## Shared voting and ballot encryption
+
+Sign in as an Administrator first. The first Admin dashboard visit moves that
+browser's saved candidates into Supabase. In **Encryption & Backup**, generate
+the election key before students vote. Save the downloaded
+`eleksyon-election-private-key.json` file and its passphrase in separate,
+secure locations. Share them with other trusted election Administrators
+separately and securely if they need to publish results. Supabase stores only
+the public key.
+
+Each ballot is encrypted with a new AES-256-GCM key and IV; that AES key is
+wrapped using the election RSA public key. The encrypted ballot is stored
+without a voter ID, while a separate database record enforces one ballot per
+approved student. Only an Admin with the matching private-key file can decrypt
+and publish a tally. The private key is unlocked in memory for that browser
+session and is never included in a database backup.
+
+The private key cannot be recovered if its file and passphrase are lost.
+Students and staff see the latest published tally; a new vote clears that
+tally until an Admin publishes results again. Old `eleksyon-v2` backups contain
+browser-local ballots encrypted by a different key and cannot be restored into
+the shared election database; existing browser-local ballots are not migrated.
 
 Intrusion alerts are shared between signed-in Admin and Election Staff accounts.
 New alerts appear live while a staff dashboard is open, and only Admins can

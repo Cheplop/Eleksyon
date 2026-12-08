@@ -3,6 +3,7 @@ import { showLogin } from "./auth.js";
 import { showDashboard } from "./dashboard.js";
 import { showAdmin } from "./admin.js";
 import { getProfileById, getSupabaseClient, isSupabaseConfigured } from "./supabase.js";
+import { clearElectionPrivateKey } from "./ballot-crypto.js";
 
 const app = document.getElementById("app");
 
@@ -36,11 +37,16 @@ async function renderApp() {
         }
 
         if (!user) {
+            clearElectionPrivateKey();
             sessionStorage.removeItem(SESSION_KEY);
             showLogin(app);
         } else if (user.role === "admin" || user.role === "staff") {
+            if (user.role !== "admin") {
+                clearElectionPrivateKey();
+            }
             await showAdmin(app, user);
         } else {
+            clearElectionPrivateKey();
             showDashboard(app, user);
         }
     } catch (error) {

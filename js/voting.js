@@ -7,7 +7,7 @@ import {
 } from "./candidates.js";
 
 export async function renderVoting(container, user, onViewResults) {
-    if (hasUserVoted(user.studentId)) {
+    if (await hasUserVoted(user.id)) {
         container.innerHTML = `
             <div class="portal-card center-card">
                 <i class="fa-solid fa-circle-check success-icon"></i>
@@ -28,7 +28,7 @@ export async function renderVoting(container, user, onViewResults) {
         return;
     }
 
-    const candidates = getCandidates();
+    const candidates = await getCandidates();
     const activePositions = POSITIONS.filter((pos) =>
         candidates.some((c) => c.position === pos)
     );
@@ -114,13 +114,25 @@ export async function renderVoting(container, user, onViewResults) {
         btn.disabled = true;
         btn.textContent = "Encrypting Ballot...";
 
-        const result = await submitBallot(user.studentId, selections);
+        let result;
+        try {
+            result = await submitBallot(user.id, selections, user.studentId);
+        } catch (error) {
+            alert(error.message);
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-lock"></i> Encrypt & Submit Official Ballot';
+            return;
+        }
         if (!result.ok) {
             alert(result.message);
             btn.disabled = false;
             return;
         }
 
-        await renderVoting(container, user, onViewResults);
+        try {
+            await renderVoting(container, user, onViewResults);
+        } catch (error) {
+            alert(error.message);
+        }
     });
 }

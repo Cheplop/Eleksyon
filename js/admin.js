@@ -1,14 +1,24 @@
-import {POSITIONS,SESSION_KEY,getCandidates,addCandidate,deleteCandidate,getVotes,hasUserVoted,resetVotes,getAuditLogs,
+import {POSITIONS,SESSION_KEY,getCandidates,addCandidate,deleteCandidate,getVotes,resetVotes,getAuditLogs,
     getIntrusionAlerts,dismissIntrusionAlert,getLockouts,unlockUserAccount,exportBackupData,restoreBackupData,escapeHtml,addAuditLog,
-    migrateLegacyIntrusionAlerts} from "./candidates.js";
+    migrateLegacyIntrusionAlerts,migrateLegacyElectionCandidates,decryptAndPublishElectionResults,
+    unlockElectionPrivateKeyFromFile} from "./candidates.js";
 import { renderResults } from "./results.js";
 import {
     approveProfile,
+    getElectionBallotCount,
+    getElectionPublicKey,
     getProfiles,
     getSupabaseClient,
+    getSubmittedVoterIds,
+    installElectionPublicKey,
     removeIntrusionAlertsSubscription,
     subscribeToIntrusionAlerts
 } from "./supabase.js";
+import {
+    clearElectionPrivateKey,
+    generateElectionKeyPair,
+    hasUnlockedElectionPrivateKey
+} from "./ballot-crypto.js";
 
 let intrusionAlertsChannel;
 
@@ -20,8 +30,13 @@ export async function showAdmin(app, user, activeTab = "overview") {
     const isAdmin = user.role === "admin";
     const users = await getProfiles();
     const studentsCount = users.filter((u) => u.role === "student" && u.status === "approved").length;
-    const votes = getVotes();
-    const candidates = getCandidates();
+    await migrateLegacyElectionCandidates(user);
+    const [ballotCount, candidates, votes, submittedVoters] = await Promise.all([
+        getElectionBallotCount(),
+        getCandidates(),
+        isAdmin ? getVotes() : Promise.resolve([]),
+        getSubmittedVoterIds()
+    ]);
     await migrateLegacyIntrusionAlerts(user);
     const alerts = await getIntrusionAlerts();
     const activeAlerts = alerts.filter((a) => !a.dismissed);
@@ -102,7 +117,7 @@ export async function showAdmin(app, user, activeTab = "overview") {
                     </div>
                     <div class="stat-card">
                         <span>Ballots Cast</span>
-                        <strong>${votes.length}</strong>
+                        <strong>${ballotCount}</strong>
                     </div>
                     <div class="stat-card">
                         <span>Active Candidates</span>
@@ -124,13 +139,19 @@ export async function showAdmin(app, user, activeTab = "overview") {
     if (activeTab === "overview") {
         await renderOverviewTab(tabContent, app, user, isAdmin, candidates);
     } else if (activeTab === "audit") {
-        renderAuditTab(tabContent, app, user, isAdmin, users, alerts);
+        renderAuditTab(tabContent, app, user, isAdmin, users, alerts, new Set(submittedVoters));
     } else if (activeTab === "security_data" && isAdmin) {
-        renderSecurityDataTab(tabContent, app, user, users, votes);
+        await renderSecurityDataTab(tabContent, app, user, users, votes);
     }
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
-        btn.addEventListener("click", () => showAdmin(app, user, btn.dataset.tab));
+        btn.addEventListener("click", async () => {
+            try {
+                await showAdmin(app, user, btn.dataset.tab);
+            } catch (error) {
+                app.textContent = `Unable to load election data: ${error.message}`;
+            }
+        });
     });
 
     if (intrusionAlertsChannel) {
@@ -166,6 +187,7 @@ export async function showAdmin(app, user, activeTab = "overview") {
             await removeIntrusionAlertsSubscription(intrusionAlertsChannel);
             intrusionAlertsChannel = null;
         }
+        clearElectionPrivateKey();
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));
     });
@@ -274,7 +296,11 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
             document.getElementById("candFormError").textContent = result.message;
             return;
         }
-        showAdmin(app, user, "overview");
+        try {
+            await showAdmin(app, user, "overview");
+        } catch (error) {
+            document.getElementById("candFormError").textContent = error.message;
+        }
     });
 
     document.querySelectorAll(".delete-btn").forEach((btn) => {
@@ -310,7 +336,7 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
     });
 }
 
-function renderAuditTab(container, app, user, isAdmin, users, alerts) {
+function renderAuditTab(container, app, user, isAdmin, users, alerts, submittedVoters) {
     const lockouts = getLockouts();
     const logs = getAuditLogs();
 
@@ -318,7 +344,7 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts) {
         .map((u) => {
             const lock = lockouts[u.studentId.toLowerCase()];
             const isLocked = lock?.lockedUntil && Date.now() < lock.lockedUntil;
-            const voted = u.role === "student" ? (hasUserVoted(u.studentId) ? "Voted" : "Not Voted") : "N/A";
+            const voted = u.role === "student" ? (submittedVoters.has(u.id) ? "Voted" : "Not Voted") : "N/A";
             return `
                 <tr>
                     <td><strong>${escapeHtml(u.studentId)}</strong></td>
@@ -446,9 +472,13 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts) {
     `;
 
     document.querySelectorAll(".unlock-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
             unlockUserAccount(btn.dataset.id, user);
-            showAdmin(app, user, "audit");
+            try {
+                await showAdmin(app, user, "audit");
+            } catch (error) {
+                alert(error.message);
+            }
         });
     });
 
@@ -478,20 +508,45 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts) {
     });
 }
 
-function renderSecurityDataTab(container, app, user, users, votes) {
+async function renderSecurityDataTab(container, app, user, users, votes) {
+    const keyConfig = await getElectionPublicKey();
     const encryptedVoteRows = votes
         .map(
             (v) => `
             <tr>
                 <td><strong>${escapeHtml(v.id)}</strong></td>
-                <td>${escapeHtml(v.studentId)}</td>
-                <td>${escapeHtml(v.encryptedBallot?.algorithm || "AES-256-GCM")}</td>
-                <td class="mono-cell">${escapeHtml(v.encryptedBallot?.iv || "")}</td>
-                <td class="mono-cell">${escapeHtml(v.encryptedBallot?.ciphertext || "")}</td>
+                <td>${escapeHtml(v.algorithm)}</td>
+                <td class="mono-cell">${escapeHtml(v.iv)}</td>
+                <td class="mono-cell">${escapeHtml(v.wrappedKey)}</td>
+                <td class="mono-cell">${escapeHtml(v.ciphertext)}</td>
             </tr>
         `
         )
         .join("");
+    const keyManagementHtml = keyConfig
+        ? `
+            <p class="portal-subtitle">Election public key is installed. The private key is never saved in Supabase.</p>
+            <form id="unlockElectionKeyForm" class="admin-form">
+                <input type="file" id="electionPrivateKeyFile" accept=".json,application/json" required>
+                <input type="password" id="electionPrivateKeyPassphrase" placeholder="Private-key file passphrase" required>
+                <button type="submit" class="btn-outline">Unlock Private Key for This Session</button>
+            </form>
+            <p id="electionKeyStatus" class="backup-status"></p>
+            <button id="publishResultsBtn" class="btn-primary" ${hasUnlockedElectionPrivateKey() ? "" : "disabled"}>
+                <i class="fa-solid fa-calculator"></i> Decrypt & Publish Results
+            </button>
+            <p class="portal-subtitle">Results are only updated when an Administrator unlocks the private key and publishes a tally.</p>
+            <div id="adminPublishedResults"></div>
+        `
+        : `
+            <p class="portal-subtitle">Generate the election key once before voting starts. Save the downloaded private-key file and its passphrase securely; losing them makes stored ballots impossible to decrypt.</p>
+            <form id="generateElectionKeyForm" class="admin-form">
+                <input type="password" id="newElectionKeyPassphrase" placeholder="Private-key file passphrase (12+ characters)" minlength="12" required>
+                <input type="password" id="confirmElectionKeyPassphrase" placeholder="Confirm passphrase" minlength="12" required>
+                <button type="submit" class="btn-primary">Generate Election Key & Download Private Key</button>
+            </form>
+            <p id="electionKeyStatus" class="backup-status"></p>
+        `;
 
     const profileRows = users
         .map(
@@ -508,8 +563,13 @@ function renderSecurityDataTab(container, app, user, users, votes) {
 
     container.innerHTML = `
         <div class="portal-card">
+            <h2>Private Ballot Encryption Key</h2>
+            ${keyManagementHtml}
+        </div>
+
+        <div class="portal-card">
             <h2>Backup & Restore</h2>
-            <p class="portal-subtitle">Export a timestamped backup of local election data. Supabase-managed accounts and credentials are not included.</p>
+            <p class="portal-subtitle">Export a timestamped backup of shared candidates and encrypted ballots. Account credentials and the private decryption key are never included.</p>
             <div class="backup-controls">
                 <button id="downloadBackupBtn" class="btn-primary">
                     <i class="fa-solid fa-download"></i> Download Backup (.json)
@@ -545,17 +605,17 @@ function renderSecurityDataTab(container, app, user, users, votes) {
         </div>
 
         <div class="portal-card">
-            <h2>AES-256-GCM Encrypted Records at Rest</h2>
-            <p class="portal-subtitle">Cast ballots are encrypted with unique 96-bit initialization vectors (IV).</p>
+            <h2>AES-256-GCM Encrypted Ballots in Supabase</h2>
+            <p class="portal-subtitle">Each ballot uses a unique AES key and 96-bit IV. The AES key is wrapped with the election RSA public key; voter identity is stored separately so the encrypted ballot rows contain no voter ID.</p>
             <h3 class="position-title">Encrypted Ballots</h3>
             <div class="table-wrap">
                 <table class="admin-table">
                     <thead>
                         <tr>
                             <th>Ballot ID</th>
-                            <th>Voter ID</th>
                             <th>Algorithm</th>
                             <th>IV (Base64)</th>
+                            <th>Wrapped AES Key</th>
                             <th>Ciphertext (Base64)</th>
                         </tr>
                     </thead>
@@ -568,9 +628,84 @@ function renderSecurityDataTab(container, app, user, users, votes) {
     `;
 
     const backupStatus = document.getElementById("backupStatus");
+    const electionKeyStatus = document.getElementById("electionKeyStatus");
+
+    if (!keyConfig) {
+        document.getElementById("generateElectionKeyForm").addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const passphrase = document.getElementById("newElectionKeyPassphrase").value;
+            if (passphrase !== document.getElementById("confirmElectionKeyPassphrase").value) {
+                electionKeyStatus.textContent = "The passphrases do not match.";
+                return;
+            }
+
+            try {
+                const keyPair = await generateElectionKeyPair(passphrase);
+                const blob = new Blob([keyPair.privateKeyFile], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = url;
+                link.download = "eleksyon-election-private-key.json";
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                if (!confirm("A password-protected private-key file was downloaded. Save it safely before continuing. Install the matching public key for this election?")) {
+                    electionKeyStatus.textContent = "Key setup cancelled. No election public key was saved.";
+                    return;
+                }
+                await installElectionPublicKey(keyPair.publicKey);
+                await showAdmin(app, user, "security_data");
+            } catch (error) {
+                electionKeyStatus.textContent = error.message;
+            }
+        });
+    } else {
+        document.getElementById("unlockElectionKeyForm").addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const file = document.getElementById("electionPrivateKeyFile").files[0];
+            if (!file) {
+                electionKeyStatus.textContent = "Choose the protected election private-key file.";
+                return;
+            }
+            try {
+                await unlockElectionPrivateKeyFromFile(
+                    await file.text(),
+                    document.getElementById("electionPrivateKeyPassphrase").value
+                );
+                electionKeyStatus.textContent = "Private key unlocked in memory for this session.";
+                await showAdmin(app, user, "security_data");
+            } catch (error) {
+                electionKeyStatus.textContent = error.message;
+            }
+        });
+
+        document.getElementById("publishResultsBtn").addEventListener("click", async () => {
+            const button = document.getElementById("publishResultsBtn");
+            button.disabled = true;
+            try {
+                const result = await decryptAndPublishElectionResults(user);
+                if (!result.ok) {
+                    electionKeyStatus.textContent = result.message;
+                    return;
+                }
+                electionKeyStatus.textContent = `Published results for ${result.ballotCount} encrypted ballot(s).`;
+                await renderResults(document.getElementById("adminPublishedResults"));
+            } catch (error) {
+                electionKeyStatus.textContent = error.message;
+            } finally {
+                button.disabled = !hasUnlockedElectionPrivateKey();
+            }
+        });
+        await renderResults(document.getElementById("adminPublishedResults"));
+    }
 
     document.getElementById("downloadBackupBtn").addEventListener("click", async () => {
-        const result = await exportBackupData(user);
+        let result;
+        try {
+            result = await exportBackupData(user);
+        } catch (error) {
+            backupStatus.textContent = error.message;
+            return;
+        }
         if (!result.ok) {
             backupStatus.textContent = result.message;
             return;
@@ -608,6 +743,6 @@ function renderSecurityDataTab(container, app, user, users, votes) {
             return;
         }
         alert(`Backup restored successfully (exported ${formatTime(result.exportedAt)}).`);
-        showAdmin(app, user, "security_data");
+        await showAdmin(app, user, "security_data");
     });
 }
