@@ -5,8 +5,8 @@ Eleksyon is an online voting system for university students.
 ## Supabase account setup
 
 Account authentication, profiles, candidates, encrypted ballots, published
-results, and intrusion alerts use Supabase. Audit logs and account lockouts
-remain in this browser's localStorage.
+results, intrusion alerts, and announcements use Supabase. Audit logs and
+account lockouts remain in this browser's localStorage.
 
 1. Create a Supabase project.
 2. In the Supabase SQL Editor, run the latest
@@ -14,7 +14,8 @@ remain in this browser's localStorage.
    earlier version of it.
    Existing profiles are preserved as approved; new registrations are pending
    until an administrator approves them. The schema also creates shared
-   candidate, ballot, results, and intrusion-alert tables with access policies.
+   candidate, ballot, results, intrusion-alert, and announcement tables with
+   access policies.
 3. In Supabase Authentication settings, disable email confirmation for this
    classroom demo. Student IDs map to synthetic addresses at `eleksyon.app`,
    so student confirmation emails cannot be delivered.
@@ -93,7 +94,19 @@ New alerts appear live while a staff dashboard is open, and only Admins can
 dismiss them. On the first Admin dashboard load, existing alerts in that
 browser are moved into the shared table. Re-run `supabase/schema.sql` in the
 SQL Editor for an existing project to add the tables, access policies, and
-Realtime publication required for automatic live tallying.
+Realtime publication required for automatic live tallying. Election Staff and
+Admins can publish campus announcements for all signed-in users; Staff can
+remove their own notices, and Admins can remove any notice.
+
+Admins can download a complete application-data backup from **Encryption &
+Backup**. It includes public profile records, election data, announcements,
+intrusion alerts, and the current browser's most recent 200 audit entries and
+lockouts. It does not create, remove, or include Supabase Auth accounts or
+passwords, so matching Auth users (with the same UUIDs) must already exist in
+the target project to restore profile records. Treat backups as confidential:
+they contain student profile information. The password-protected private
+election key is kept separate and is never included. Audit logs and lockouts
+are local to the browser that creates or restores the backup.
 
 The project URL and publishable key are public client configuration, not
 secrets. Vite injects them into browser code at runtime/build time, so moving

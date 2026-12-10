@@ -3,6 +3,7 @@ import {POSITIONS,SESSION_KEY,getCandidates,addCandidate,deleteCandidate,getVote
     migrateLegacyIntrusionAlerts,migrateLegacyElectionCandidates,decryptAndPublishElectionResults,
     unlockElectionPrivateKeyFromFile} from "./candidates.js";
 import { renderResults } from "./results.js";
+import { renderAnnouncements } from "./announcements.js";
 import {
     approveProfile,
     getElectionBallotCount,
@@ -12,7 +13,9 @@ import {
     getSupabaseClient,
     getSubmittedVoterIds,
     installElectionPublicKey,
+    removeAnnouncementsSubscription,
     removeIntrusionAlertsSubscription,
+    subscribeToAnnouncements,
     subscribeToIntrusionAlerts,
     removeElectionRealtimeSubscription,
     subscribeToElectionTallyChanges,
@@ -25,6 +28,7 @@ import {
 } from "./ballot-crypto.js";
 
 let intrusionAlertsChannel;
+let announcementsChannel;
 let electionTallyChannel;
 let publishedResultsChannel;
 let electionTallyRunning = false;
@@ -164,7 +168,7 @@ export async function showAdmin(app, user, activeTab = "overview") {
                     <img src="assets/images/ustplogo.png" alt="USTP Logo">
                     <div>
                         <strong>ELEKSYON 2026</strong>
-                        <span>${isAdmin ? "Admin Control Panel" : "Election Staff Panel (Monitoring)"}</span>
+                        <span>${isAdmin ? "Admin Control Panel" : "Election Staff Panel"}</span>
                     </div>
                 </div>
 
@@ -185,6 +189,9 @@ export async function showAdmin(app, user, activeTab = "overview") {
             <nav class="portal-tabs">
                 <button class="tab-btn ${activeTab === "overview" ? "active" : ""}" data-tab="overview">
                     <i class="fa-solid fa-gauge-high"></i> ${isAdmin ? "Overview & Candidates" : "Turnout & Results"}
+                </button>
+                <button class="tab-btn ${activeTab === "announcements" ? "active" : ""}" data-tab="announcements">
+                    <i class="fa-solid fa-bullhorn"></i> Announcements
                 </button>
                 <button class="tab-btn ${activeTab === "audit" ? "active" : ""}" data-tab="audit">
                     <i class="fa-solid fa-clipboard-list"></i> Security & Audit Log
@@ -241,6 +248,8 @@ export async function showAdmin(app, user, activeTab = "overview") {
 
     if (activeTab === "overview") {
         await renderOverviewTab(tabContent, app, user, isAdmin, candidates);
+    } else if (activeTab === "announcements") {
+        await renderAnnouncements(tabContent, user);
     } else if (activeTab === "audit") {
         renderAuditTab(tabContent, app, user, isAdmin, users, alerts, new Set(submittedVoters));
     } else if (activeTab === "security_data" && isAdmin) {
@@ -268,6 +277,21 @@ export async function showAdmin(app, user, activeTab = "overview") {
         },
         (error) => console.error(error.message)
     );
+
+    if (announcementsChannel) {
+        await removeAnnouncementsSubscription(announcementsChannel);
+        announcementsChannel = null;
+    }
+    if (activeTab === "announcements") {
+        announcementsChannel = subscribeToAnnouncements(
+            () => {
+                renderAnnouncements(tabContent, user).catch((error) => {
+                    tabContent.textContent = `Unable to refresh announcements: ${error.message}`;
+                });
+            },
+            (error) => console.error(error.message)
+        );
+    }
 
     if (isAdmin && hasUnlockedElectionPrivateKey() && !electionTallyChannel) {
         electionTallyChannel = subscribeToElectionTallyChanges(
@@ -305,6 +329,10 @@ export async function showAdmin(app, user, activeTab = "overview") {
             await removeIntrusionAlertsSubscription(intrusionAlertsChannel);
             intrusionAlertsChannel = null;
         }
+        if (announcementsChannel) {
+            await removeAnnouncementsSubscription(announcementsChannel);
+            announcementsChannel = null;
+        }
         if (electionTallyChannel) {
             await removeElectionRealtimeSubscription(electionTallyChannel);
             electionTallyChannel = null;
@@ -335,8 +363,8 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
             <div class="rbac-notice">
                 <i class="fa-solid fa-lock"></i>
                 <strong>Role-Based Access Control (Staff Role):</strong>
-                You can monitor live turnout, unlock locked student accounts, and review audit logs.
-                Adding/removing candidates, resetting votes, and backup/restore are restricted to Election Administrators.
+                You can monitor live turnout, unlock student accounts, review security logs, and publish announcements to all signed-in users.
+                Candidate management, vote resets, and database backup/restore are restricted to Election Administrators.
             </div>
             <div id="staffResultsContainer"></div>
         `;
@@ -704,8 +732,9 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
         </div>
 
         <div class="portal-card">
-            <h2>Backup & Restore</h2>
-            <p class="portal-subtitle">Export a timestamped backup of shared candidates and encrypted ballots. Account credentials and the private decryption key are never included.</p>
+            <h2>Complete Application Backup & Restore</h2>
+            <p class="portal-subtitle">Backs up profiles, candidates, encrypted ballots, voter status, results, announcements, security alerts, and this browser's audit log and lockouts. Supabase Auth accounts and passwords are not included; accounts must already exist in Supabase to restore their profile data. The private decryption key is never included.</p>
+            <p class="portal-subtitle">Backup files contain student profile information. Store them securely and share only with authorized Administrators.</p>
             <div class="backup-controls">
                 <button id="downloadBackupBtn" class="btn-primary">
                     <i class="fa-solid fa-download"></i> Download Backup (.json)
@@ -722,7 +751,7 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
         </div>
 
         <div class="portal-card">
-            <h2>Supabase Auth Password Storage</h2>
+            <h2>Auth Password Storage</h2>
             <p class="portal-subtitle">Supabase Auth stores salted bcrypt password hashes in its protected auth.users table. Hashes are deliberately not exposed to this browser or the app.</p>
             <div class="table-wrap">
                 <table class="admin-table">
@@ -741,7 +770,7 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
         </div>
 
         <div class="portal-card">
-            <h2>AES-256-GCM Encrypted Ballots in Supabase</h2>
+            <h2>AES-256-GCM Encrypted Ballots</h2>
             <p class="portal-subtitle">Each ballot uses a unique AES key and 96-bit IV. The AES key is wrapped with the election RSA public key; voter identity is stored separately so the encrypted ballot rows contain no voter ID.</p>
             <h3 class="position-title">Encrypted Ballots</h3>
             <div class="table-wrap">
@@ -854,7 +883,7 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
         a.download = `eleksyon-backup-${dateTag}.json`;
         a.click();
         URL.revokeObjectURL(url);
-        backupStatus.textContent = `Backup downloaded (eleksyon-backup-${dateTag}.json) and recorded in Audit Log.`;
+        backupStatus.textContent = `Complete application backup downloaded (eleksyon-backup-${dateTag}.json).`;
     });
 
     document.getElementById("restoreBackupBtn").addEventListener("click", async () => {
@@ -863,7 +892,7 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
             backupStatus.textContent = "Please choose a .json backup file first.";
             return;
         }
-        if (!confirm("Restore from this backup file? Current election data will be replaced.")) {
+        if (!confirm("Restore this application backup? It replaces the profiles and election data, announcements, and security alerts in Supabase. It cannot recreate Auth accounts. The current browser's audit log and lockouts will also be replaced. This cannot be undone.")) {
             return;
         }
         const text = await file.text();

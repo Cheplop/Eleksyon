@@ -140,6 +140,55 @@ grant select on public.profiles to authenticated;
 -- their profile records using the UUIDs shown there. Never promote public
 -- registrations by a predictable username.
 
+create table if not exists public.announcements (
+    id uuid primary key default gen_random_uuid(),
+    title text not null check (char_length(trim(title)) between 3 and 120),
+    body text not null check (char_length(trim(body)) between 3 and 2000),
+    created_at timestamptz not null default now(),
+    created_by uuid not null references auth.users (id) on delete cascade
+);
+
+create index if not exists announcements_created_at_idx
+    on public.announcements (created_at desc);
+
+alter table public.announcements enable row level security;
+
+drop policy if exists "Signed-in users can read announcements"
+    on public.announcements;
+create policy "Signed-in users can read announcements"
+    on public.announcements
+    for select
+    to authenticated
+    using (true);
+
+drop policy if exists "Election staff can publish announcements"
+    on public.announcements;
+create policy "Election staff can publish announcements"
+    on public.announcements
+    for insert
+    to authenticated
+    with check (
+        (select public.is_election_staff())
+        and created_by = (select auth.uid())
+    );
+
+drop policy if exists "Authors and admins can remove announcements"
+    on public.announcements;
+create policy "Authors and admins can remove announcements"
+    on public.announcements
+    for delete
+    to authenticated
+    using (
+        (select public.is_election_admin())
+        or (
+            created_by = (select auth.uid())
+            and (select public.is_election_staff())
+        )
+    );
+
+revoke all on public.announcements from anon, authenticated;
+grant select, insert, delete on public.announcements to authenticated;
+
 create table if not exists public.intrusion_alerts (
     id text primary key default gen_random_uuid()::text,
     created_at timestamptz not null default now(),
@@ -573,6 +622,148 @@ revoke all on function public.restore_election_snapshot(jsonb, jsonb, jsonb, jso
 grant execute on function public.restore_election_snapshot(jsonb, jsonb, jsonb, jsonb, jsonb)
     to authenticated;
 
+create or replace function public.restore_election_application_snapshot(
+    p_profiles jsonb,
+    p_candidates jsonb,
+    p_ballots jsonb,
+    p_voters jsonb,
+    p_results jsonb,
+    p_public_key jsonb,
+    p_alerts jsonb,
+    p_announcements jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if not (select public.is_election_admin()) then
+        raise exception 'Only Administrators can restore application data';
+    end if;
+
+    if coalesce(jsonb_typeof(p_profiles) <> 'array', true)
+       or coalesce(jsonb_typeof(p_alerts) <> 'array', true)
+       or coalesce(jsonb_typeof(p_announcements) <> 'array', true)
+       or not exists (
+           select 1
+           from jsonb_to_recordset(p_profiles) as p(
+               id uuid,
+               role text,
+               status text
+           )
+           where p.id = (select auth.uid())
+             and p.role = 'admin'
+             and p.status = 'approved'
+       ) then
+        raise exception 'Invalid backup: it must include the current approved Administrator profile';
+    end if;
+
+    if exists (
+        select 1
+        from jsonb_to_recordset(p_profiles) as p(id uuid)
+        left join auth.users as u on u.id = p.id
+        where u.id is null
+    ) then
+        raise exception 'Backup profiles refer to Supabase Auth accounts that do not exist in this project';
+    end if;
+
+    perform public.restore_election_snapshot(
+        p_candidates,
+        p_ballots,
+        p_voters,
+        p_results,
+        p_public_key
+    );
+
+    delete from public.announcements;
+    insert into public.announcements (id, title, body, created_at, created_by)
+    select a.id, a.title, a.body, a.created_at, a.created_by
+    from jsonb_to_recordset(p_announcements) as a(
+        id uuid,
+        title text,
+        body text,
+        created_at timestamptz,
+        created_by uuid
+    );
+
+    delete from public.intrusion_alerts;
+    insert into public.intrusion_alerts (
+        id,
+        created_at,
+        type,
+        severity,
+        target,
+        message,
+        dismissed,
+        dismissed_at,
+        dismissed_by,
+        created_by
+    )
+    select
+        a.id,
+        a.created_at,
+        a.type,
+        a.severity,
+        a.target,
+        a.message,
+        a.dismissed,
+        a.dismissed_at,
+        a.dismissed_by,
+        a.created_by
+    from jsonb_to_recordset(p_alerts) as a(
+        id text,
+        created_at timestamptz,
+        type text,
+        severity text,
+        target text,
+        message text,
+        dismissed boolean,
+        dismissed_at timestamptz,
+        dismissed_by uuid,
+        created_by uuid
+    );
+
+    delete from public.profiles;
+    insert into public.profiles (
+        id,
+        login_id,
+        student_id,
+        account_type,
+        full_name,
+        role,
+        status,
+        created_at
+    )
+    select
+        p.id,
+        p.login_id,
+        p.student_id,
+        p.account_type,
+        p.full_name,
+        p.role,
+        p.status,
+        p.created_at
+    from jsonb_to_recordset(p_profiles) as p(
+        id uuid,
+        login_id text,
+        student_id text,
+        account_type text,
+        full_name text,
+        role text,
+        status text,
+        created_at timestamptz
+    );
+end;
+$$;
+
+revoke all on function public.restore_election_application_snapshot(
+    jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb
+) from public, anon;
+grant execute on function public.restore_election_application_snapshot(
+    jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb
+) to authenticated;
+
 do $$
 declare
     table_name text;
@@ -581,7 +772,8 @@ begin
         foreach table_name in array array[
             'election_candidates',
             'election_results',
-            'encrypted_ballots'
+            'encrypted_ballots',
+            'announcements'
         ]
         loop
             if not exists (

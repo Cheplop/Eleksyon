@@ -26,19 +26,30 @@ export function getSupabaseClient() {
 }
 
 export async function getProfiles() {
-    const { data, error } = await getSupabaseClient()
-        .from("profiles")
-        .select("id, login_id, student_id, account_type, full_name, role, status, created_at")
-        .order("created_at", { ascending: true });
+    const pageSize = 500;
+    const profiles = [];
+    for (let offset = 0; ; offset += pageSize) {
+        const { data, error } = await getSupabaseClient()
+            .from("profiles")
+            .select("id, login_id, student_id, account_type, full_name, role, status, created_at")
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(offset, offset + pageSize - 1);
 
-    if (error) {
-        throw new Error(`Could not load Supabase profiles: ${error.message}`);
+        if (error) {
+            throw new Error(`Could not load Supabase profiles: ${error.message}`);
+        }
+        profiles.push(...data);
+        if (data.length < pageSize) {
+            break;
+        }
     }
 
-    return data.map((profile) => ({
+    return profiles.map((profile) => ({
         id: profile.id,
         loginId: profile.login_id,
         studentId: profile.student_id || profile.login_id,
+        studentDatabaseId: profile.student_id,
         accountType: profile.account_type,
         fullName: profile.full_name,
         role: profile.role,
@@ -86,18 +97,30 @@ export async function approveProfile(profileId) {
     return data.login_id;
 }
 
-export async function getIntrusionAlerts() {
-    const { data, error } = await getSupabaseClient()
-        .from("intrusion_alerts")
-        .select("id, created_at, type, severity, target, message, dismissed, dismissed_at, dismissed_by")
-        .order("created_at", { ascending: false })
-        .limit(100);
+export async function getIntrusionAlerts({ all = false } = {}) {
+    const pageSize = 500;
+    const alerts = [];
+    for (let offset = 0; ; offset += pageSize) {
+        let query = getSupabaseClient()
+            .from("intrusion_alerts")
+            .select("id, created_at, type, severity, target, message, dismissed, dismissed_at, dismissed_by, created_by")
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false });
+        query = all
+            ? query.range(offset, offset + pageSize - 1)
+            : query.limit(100);
 
-    if (error) {
-        throw new Error(`Could not load Supabase intrusion alerts: ${error.message}`);
+        const { data, error } = await query;
+        if (error) {
+            throw new Error(`Could not load Supabase intrusion alerts: ${error.message}`);
+        }
+        alerts.push(...data);
+        if (!all || data.length < pageSize) {
+            break;
+        }
     }
 
-    return data.map((alert) => ({
+    return alerts.map((alert) => ({
         id: alert.id,
         timestamp: alert.created_at,
         type: alert.type,
@@ -106,7 +129,8 @@ export async function getIntrusionAlerts() {
         message: alert.message,
         dismissed: alert.dismissed,
         dismissedAt: alert.dismissed_at,
-        dismissedBy: alert.dismissed_by
+        dismissedBy: alert.dismissed_by,
+        createdBy: alert.created_by
     }));
 }
 
@@ -190,6 +214,72 @@ export function removeIntrusionAlertsSubscription(channel) {
     return getSupabaseClient().removeChannel(channel);
 }
 
+export async function getAnnouncements({ all = false } = {}) {
+    const pageSize = 500;
+    const announcements = [];
+    for (let offset = 0; ; offset += pageSize) {
+        let query = getSupabaseClient()
+            .from("announcements")
+            .select("id, title, body, created_at, created_by")
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false });
+        query = all
+            ? query.range(offset, offset + pageSize - 1)
+            : query.limit(100);
+
+        const { data, error } = await query;
+        throwDatabaseError("Could not load announcements", error);
+        announcements.push(...data);
+        if (!all || data.length < pageSize) {
+            break;
+        }
+    }
+
+    return announcements.map((announcement) => ({
+        id: announcement.id,
+        title: announcement.title,
+        body: announcement.body,
+        createdAt: announcement.created_at,
+        createdBy: announcement.created_by
+    }));
+}
+
+export async function createAnnouncement({ title, body }) {
+    const { error } = await getSupabaseClient()
+        .from("announcements")
+        .insert({ title: title.trim(), body: body.trim() });
+    throwDatabaseError("Could not publish announcement", error);
+}
+
+export async function deleteAnnouncement(announcementId) {
+    const { data, error } = await getSupabaseClient()
+        .from("announcements")
+        .delete()
+        .eq("id", announcementId)
+        .select("id")
+        .maybeSingle();
+
+    throwDatabaseError("Could not remove announcement", error);
+    if (!data) {
+        throw new Error("You are not allowed to remove this announcement, or it no longer exists.");
+    }
+}
+
+export function subscribeToAnnouncements(onChange, onError) {
+    return getSupabaseClient()
+        .channel("announcements")
+        .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "announcements" },
+            onChange
+        )
+        .subscribe((status, error) => reportRealtimeStatus(status, error, onError));
+}
+
+export function removeAnnouncementsSubscription(channel) {
+    return getSupabaseClient().removeChannel(channel);
+}
+
 function throwDatabaseError(action, error) {
     if (error) {
         throw new Error(`${action}: ${error.message}`);
@@ -197,18 +287,26 @@ function throwDatabaseError(action, error) {
 }
 
 export async function getElectionCandidates(includeInactive = false) {
-    let query = getSupabaseClient()
-        .from("election_candidates")
-        .select("id, name, position, party, platform, active")
-        .order("position", { ascending: true })
-        .order("name", { ascending: true })
-        .order("id", { ascending: true });
-    if (!includeInactive) {
-        query = query.eq("active", true);
+    const pageSize = 500;
+    const candidates = [];
+    for (let offset = 0; ; offset += pageSize) {
+        let query = getSupabaseClient()
+            .from("election_candidates")
+            .select("id, name, position, party, platform, active")
+            .order("position", { ascending: true })
+            .order("name", { ascending: true })
+            .order("id", { ascending: true });
+        if (!includeInactive) {
+            query = query.eq("active", true);
+        }
+        const { data, error } = await query.range(offset, offset + pageSize - 1);
+        throwDatabaseError("Could not load election candidates", error);
+        candidates.push(...data);
+        if (data.length < pageSize) {
+            break;
+        }
     }
-    const { data, error } = await query;
-    throwDatabaseError("Could not load election candidates", error);
-    return data;
+    return candidates;
 }
 
 export async function seedElectionCandidates(candidates) {
@@ -412,4 +510,44 @@ export async function restoreElectionSnapshot(snapshot) {
         p_public_key: snapshot.publicKey
     });
     throwDatabaseError("Could not restore the shared election database", error);
+}
+
+export async function restoreElectionApplicationSnapshot(snapshot) {
+    const { error } = await getSupabaseClient().rpc("restore_election_application_snapshot", {
+        p_profiles: snapshot.profiles.map((profile) => ({
+            id: profile.id,
+            login_id: profile.loginId,
+            student_id: profile.studentDatabaseId,
+            account_type: profile.accountType,
+            full_name: profile.fullName,
+            role: profile.role,
+            status: profile.status,
+            created_at: profile.createdAt
+        })),
+        p_candidates: snapshot.candidates,
+        p_ballots: snapshot.ballots,
+        p_voters: snapshot.submittedVoters,
+        p_results: snapshot.results,
+        p_public_key: snapshot.publicKey,
+        p_alerts: snapshot.alerts.map((alert) => ({
+            id: alert.id,
+            created_at: alert.timestamp,
+            type: alert.type,
+            severity: alert.severity,
+            target: alert.target,
+            message: alert.message,
+            dismissed: alert.dismissed,
+            dismissed_at: alert.dismissedAt,
+            dismissed_by: alert.dismissedBy,
+            created_by: alert.createdBy
+        })),
+        p_announcements: snapshot.announcements.map((announcement) => ({
+            id: announcement.id,
+            title: announcement.title,
+            body: announcement.body,
+            created_at: announcement.createdAt,
+            created_by: announcement.createdBy
+        }))
+    });
+    throwDatabaseError("Could not restore the complete application backup", error);
 }

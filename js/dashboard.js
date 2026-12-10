@@ -2,10 +2,13 @@ import { renderVoting } from "./voting.js";
 import { renderCandidates, escapeHtml, SESSION_KEY } from "./candidates.js";
 import {
     getSupabaseClient,
+    removeAnnouncementsSubscription,
     removeElectionRealtimeSubscription,
+    subscribeToAnnouncements,
     subscribeToPublishedElectionResults
 } from "./supabase.js";
 import { renderResults } from "./results.js";
+import { renderAnnouncements } from "./announcements.js";
 
 export function showDashboard(app, user) {
     app.innerHTML = `
@@ -41,6 +44,9 @@ export function showDashboard(app, user) {
                 <button class="tab-btn" data-tab="results">
                     <i class="fa-solid fa-chart-bar"></i> Live Results
                 </button>
+                <button class="tab-btn" data-tab="announcements">
+                    <i class="fa-solid fa-bullhorn"></i> Announcements
+                </button>
             </nav>
 
             <main id="portalContent" class="portal-main"></main>
@@ -52,6 +58,7 @@ export function showDashboard(app, user) {
     let activeTab = "vote";
     let resultsChannel;
     let resultsRefreshTimer;
+    let announcementsChannel;
 
     async function switchTab(tabName) {
         activeTab = tabName;
@@ -92,6 +99,20 @@ export function showDashboard(app, user) {
                     );
                 }
                 await renderResults(content);
+            } else if (tabName === "announcements") {
+                await renderAnnouncements(content, user);
+                if (!announcementsChannel) {
+                    announcementsChannel = subscribeToAnnouncements(
+                        () => {
+                            if (activeTab === "announcements") {
+                                renderAnnouncements(content, user).catch((error) => {
+                                    content.textContent = `Unable to refresh announcements: ${error.message}`;
+                                });
+                            }
+                        },
+                        (error) => console.error(error.message)
+                    );
+                }
             }
         } catch (error) {
             content.textContent = `Unable to load election data: ${error.message}`;
@@ -103,6 +124,10 @@ export function showDashboard(app, user) {
         if (tabName !== "results" && resultsRefreshTimer) {
             clearInterval(resultsRefreshTimer);
             resultsRefreshTimer = null;
+        }
+        if (tabName !== "announcements" && announcementsChannel) {
+            await removeAnnouncementsSubscription(announcementsChannel);
+            announcementsChannel = null;
         }
     }
 
@@ -123,6 +148,10 @@ export function showDashboard(app, user) {
         if (resultsRefreshTimer) {
             clearInterval(resultsRefreshTimer);
             resultsRefreshTimer = null;
+        }
+        if (announcementsChannel) {
+            await removeAnnouncementsSubscription(announcementsChannel);
+            announcementsChannel = null;
         }
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));

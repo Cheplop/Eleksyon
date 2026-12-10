@@ -152,6 +152,65 @@ p.auth-alert-box {
     color: #1f2937;
 }
 
+.portal-wrapper .announcement-form {
+    display: grid;
+    gap: 8px;
+    max-width: 720px;
+    margin-top: 16px;
+}
+
+.portal-wrapper .announcement-form input,
+.portal-wrapper .announcement-form textarea {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font: inherit;
+}
+
+.portal-wrapper .announcement-form textarea {
+    resize: vertical;
+}
+
+.portal-wrapper .announcement-list {
+    display: grid;
+    gap: 12px;
+    margin-top: 16px;
+}
+
+.portal-wrapper .announcement-item {
+    padding: 16px;
+    border: 1px solid #e5e7eb;
+    border-left: 4px solid #fcb315;
+    border-radius: 8px;
+    background: #fff;
+}
+
+.portal-wrapper .announcement-item-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+}
+
+.portal-wrapper .announcement-item h3 {
+    margin: 0;
+    color: #1a1851;
+    font-size: 16px;
+}
+
+.portal-wrapper .announcement-timestamp {
+    display: block;
+    margin: 6px 0 10px;
+    color: #6b7280;
+    font-size: 12px;
+}
+
+.portal-wrapper .announcement-item p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 /* === Role Badges === */
 .portal-wrapper .role-badge {
     display: inline-block;

@@ -5,7 +5,9 @@ import {
     getElectionCandidates,
     getElectionPublicKey,
     getEncryptedBallots,
+    getAnnouncements,
     getIntrusionAlerts as getSupabaseIntrusionAlerts,
+    getProfiles,
     getPublishedElectionResults,
     hasSubmittedBallot,
     insertElectionCandidate,
@@ -17,6 +19,7 @@ import {
     seedElectionCandidates,
     sendEncryptedBallot,
     getSubmittedVoterIds,
+    restoreElectionApplicationSnapshot,
     restoreElectionSnapshot,
     restoreSupabaseIntrusionAlerts
 } from "./supabase.js";
@@ -689,19 +692,22 @@ export async function exportBackupData(actor) {
         return { ok: false, message: "Access Denied: Only Administrators can create backups." };
     }
 
-    const [alerts, candidates, ballots, submittedVoters, results, cryptoConfig] = await Promise.all([
-        getIntrusionAlerts(),
+    const [alerts, candidates, ballots, submittedVoters, results, cryptoConfig, profiles, announcements] = await Promise.all([
+        getSupabaseIntrusionAlerts({ all: true }),
         getElectionCandidates(true),
         getVotes(),
         getSubmittedVoterIds(),
         getPublishedElectionResults(),
-        getElectionPublicKey()
+        getElectionPublicKey(),
+        getProfiles(),
+        getAnnouncements({ all: true })
     ]);
     const payload = {
-        version: "eleksyon-v3",
+        version: "eleksyon-v4",
         exportedAt: new Date().toISOString(),
         exportedBy: actor.studentId,
         data: {
+            profiles,
             candidates,
             ballots,
             submittedVoters,
@@ -709,11 +715,12 @@ export async function exportBackupData(actor) {
             publicKey: cryptoConfig?.public_key || null,
             audit: getAuditLogs(),
             alerts,
+            announcements,
             lockouts: getLockouts()
         }
     };
 
-    addAuditLog(actor.studentId, "BACKUP_CREATED", "Exported full election backup JSON.");
+    addAuditLog(actor.studentId, "BACKUP_CREATED", "Exported complete application backup JSON.");
     return { ok: true, json: JSON.stringify(payload, null, 2) };
 }
 
@@ -730,14 +737,16 @@ export async function restoreBackupData(jsonText, actor) {
     }
 
     if (
-        parsed?.version !== "eleksyon-v3" ||
+        !["eleksyon-v3", "eleksyon-v4"].includes(parsed?.version) ||
         !parsed?.data ||
         !Array.isArray(parsed.data.candidates) ||
         !Array.isArray(parsed.data.ballots) ||
         !Array.isArray(parsed.data.submittedVoters) ||
         !parsed.data.results ||
         (parsed.data.publicKey !== null && typeof parsed.data.publicKey !== "object") ||
-        (parsed.data.alerts !== undefined && !Array.isArray(parsed.data.alerts))
+        (parsed.data.alerts !== undefined && !Array.isArray(parsed.data.alerts)) ||
+        (parsed.version === "eleksyon-v4" &&
+            (!Array.isArray(parsed.data.profiles) || !Array.isArray(parsed.data.announcements)))
     ) {
         if (parsed?.version === "eleksyon-v2") {
             return {
@@ -748,7 +757,7 @@ export async function restoreBackupData(jsonText, actor) {
         return { ok: false, message: "Invalid or corrupted ELEKSYON 2026 database backup file." };
     }
 
-    await restoreElectionSnapshot({
+    const snapshot = {
         candidates: parsed.data.candidates,
         ballots: parsed.data.ballots.map((ballot) => ({
             id: ballot.id,
@@ -761,8 +770,18 @@ export async function restoreBackupData(jsonText, actor) {
         submittedVoters: parsed.data.submittedVoters,
         results: parsed.data.results,
         publicKey: parsed.data.publicKey
-    });
-    await restoreSupabaseIntrusionAlerts(parsed.data.alerts || []);
+    };
+    if (parsed.version === "eleksyon-v4") {
+        await restoreElectionApplicationSnapshot({
+            ...snapshot,
+            profiles: parsed.data.profiles,
+            alerts: parsed.data.alerts || [],
+            announcements: parsed.data.announcements
+        });
+    } else {
+        await restoreElectionSnapshot(snapshot);
+        await restoreSupabaseIntrusionAlerts(parsed.data.alerts || []);
+    }
     localStorage.setItem(KEYS.AUDIT, JSON.stringify(parsed.data.audit || []));
     localStorage.setItem(KEYS.LOCKOUTS, JSON.stringify(parsed.data.lockouts || {}));
     localStorage.removeItem(KEYS.CANDIDATES);
