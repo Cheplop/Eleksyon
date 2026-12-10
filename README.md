@@ -47,6 +47,21 @@ remain in this browser's localStorage.
    trusts a role or account type sent by the browser, preventing someone from
    registering as admin/staff.
 
+   
+
+## Test accounts
+
+Use these demo accounts after they have been created and approved in Supabase:
+
+| Role | Sign-in ID |
+| --- | --- |
+| Admin | `durain.jussyjay@gmail.com` |
+| Staff | `jvzxydvrain@gmail.com` |
+| Student | `2024304880` |
+
+Passwords are intentionally not included in this README. Share them with the
+demo audience through a private channel, and rotate them after the demo.
+
 ## Shared voting and ballot encryption
 
 Sign in as an Administrator first. The first Admin dashboard visit moves that
