@@ -52,7 +52,9 @@ export async function renderResults(container) {
                     <p class="portal-subtitle">
                         ${published.published_at
                             ? `Tally published ${escapeHtml(new Date(published.published_at).toLocaleString())} from ${published.ballot_count} ballot(s); ${totalBallots} ballot(s) have been submitted.`
-                            : "Results publish automatically while an Administrator is online with the private key unlocked; otherwise, they update when an Administrator returns."}
+                            : totalBallots > 0
+                                ? `${totalBallots} ballot(s) are stored encrypted. Waiting for an Administrator to unlock the private key and publish the tally.`
+                                : "No ballots have been submitted yet."}
                     </p>
                 </div>
                 <div class="ballot-counter">
@@ -60,7 +62,9 @@ export async function renderResults(container) {
                     <span>${published.published_at ? "Ballots in Published Tally" : "Total Ballots Cast"}</span>
                 </div>
             </div>
-            ${groupsHtml || "<p>No results to display yet.</p>"}
+            ${published.published_at
+                ? groupsHtml || "<p>No results to display yet.</p>"
+                : '<p class="portal-subtitle">Vote totals are hidden until an Administrator decrypts and publishes the encrypted ballots.</p>'}
         </div>
     `;
 }

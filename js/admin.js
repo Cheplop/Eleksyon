@@ -7,6 +7,7 @@ import {
     approveProfile,
     getElectionBallotCount,
     getElectionPublicKey,
+    getPublishedElectionResults,
     getProfiles,
     getSupabaseClient,
     getSubmittedVoterIds,
@@ -28,6 +29,8 @@ let electionTallyChannel;
 let publishedResultsChannel;
 let electionTallyRunning = false;
 let electionTallyQueued = false;
+let electionTallyMonitor;
+let resultsRefreshMonitor;
 
 function refreshVisibleResults(app) {
     const container = app.querySelector(
@@ -37,6 +40,35 @@ function refreshVisibleResults(app) {
         renderResults(container).catch((error) => {
             container.textContent = `Unable to refresh live results: ${error.message}`;
         });
+    }
+}
+
+async function checkElectionTally(user) {
+    if (!hasUnlockedElectionPrivateKey()) {
+        return;
+    }
+
+    try {
+        const [ballotCount, published] = await Promise.all([
+            getElectionBallotCount(),
+            getPublishedElectionResults()
+        ]);
+        if (ballotCount > 0 && published.ballot_count !== ballotCount) {
+            await publishLatestElectionTally(user);
+        }
+    } catch (error) {
+        const status = document.getElementById("electionKeyStatus");
+        if (status) {
+            status.textContent = `Automatic live tally check failed: ${error.message}`;
+        }
+        console.error(`Automatic live tally check failed: ${error.message}`);
+    }
+}
+
+function startElectionTallyMonitor(user) {
+    if (!electionTallyMonitor) {
+        checkElectionTally(user);
+        electionTallyMonitor = setInterval(() => checkElectionTally(user), 5000);
     }
 }
 
@@ -203,6 +235,9 @@ export async function showAdmin(app, user, activeTab = "overview") {
             () => refreshVisibleResults(app)
         );
     }
+    if (!resultsRefreshMonitor) {
+        resultsRefreshMonitor = setInterval(() => refreshVisibleResults(app), 10000);
+    }
 
     if (activeTab === "overview") {
         await renderOverviewTab(tabContent, app, user, isAdmin, candidates);
@@ -244,8 +279,9 @@ export async function showAdmin(app, user, activeTab = "overview") {
                 }
                 console.error(error.message);
             },
-            () => publishLatestElectionTally(user)
+            () => checkElectionTally(user)
         );
+        startElectionTallyMonitor(user);
     }
 
     document.querySelectorAll(".dismiss-alert-btn").forEach((btn) => {
@@ -276,6 +312,14 @@ export async function showAdmin(app, user, activeTab = "overview") {
         if (publishedResultsChannel) {
             await removeElectionRealtimeSubscription(publishedResultsChannel);
             publishedResultsChannel = null;
+        }
+        if (electionTallyMonitor) {
+            clearInterval(electionTallyMonitor);
+            electionTallyMonitor = null;
+        }
+        if (resultsRefreshMonitor) {
+            clearInterval(resultsRefreshMonitor);
+            resultsRefreshMonitor = null;
         }
         electionTallyRunning = false;
         electionTallyQueued = false;
@@ -627,7 +671,7 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
             <button id="publishResultsBtn" class="btn-primary" ${hasUnlockedElectionPrivateKey() ? "" : "disabled"}>
                 <i class="fa-solid fa-calculator"></i> Decrypt & Publish Results
             </button>
-            <p class="portal-subtitle">Results are only updated when an Administrator unlocks the private key and publishes a tally.</p>
+            <p class="portal-subtitle">With the key unlocked, this Admin session automatically tallies new ballots and saves results to Supabase. You can also publish the current tally manually.</p>
             <div id="adminPublishedResults"></div>
         `
         : `

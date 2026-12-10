@@ -51,6 +51,7 @@ export function showDashboard(app, user) {
     const tabs = document.querySelectorAll(".tab-btn");
     let activeTab = "vote";
     let resultsChannel;
+    let resultsRefreshTimer;
 
     async function switchTab(tabName) {
         activeTab = tabName;
@@ -64,6 +65,13 @@ export function showDashboard(app, user) {
             } else if (tabName === "candidates") {
                 await renderCandidates(content);
             } else if (tabName === "results") {
+                if (!resultsRefreshTimer) {
+                    resultsRefreshTimer = setInterval(() => {
+                        renderResults(content).catch((error) => {
+                            content.textContent = `Unable to refresh live results: ${error.message}`;
+                        });
+                    }, 5000);
+                }
                 if (!resultsChannel) {
                     resultsChannel = subscribeToPublishedElectionResults(
                         () => {
@@ -92,6 +100,10 @@ export function showDashboard(app, user) {
             await removeElectionRealtimeSubscription(resultsChannel);
             resultsChannel = null;
         }
+        if (tabName !== "results" && resultsRefreshTimer) {
+            clearInterval(resultsRefreshTimer);
+            resultsRefreshTimer = null;
+        }
     }
 
     tabs.forEach((btn) => {
@@ -107,6 +119,10 @@ export function showDashboard(app, user) {
         if (resultsChannel) {
             await removeElectionRealtimeSubscription(resultsChannel);
             resultsChannel = null;
+        }
+        if (resultsRefreshTimer) {
+            clearInterval(resultsRefreshTimer);
+            resultsRefreshTimer = null;
         }
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));
