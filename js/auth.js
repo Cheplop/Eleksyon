@@ -4,8 +4,9 @@ import {
     validatePasswordStrength,
     SESSION_KEY
 } from "./candidates.js";
+import { clearSessionActivity } from "./session-timeout.js";
 
-export function showLogin(app) {
+export function showLogin(app, notice = "") {
     app.innerHTML = `
         <div class="login-wrapper">
             <div class="header"></div>
@@ -65,6 +66,10 @@ export function showLogin(app) {
     const loginForm = document.getElementById("loginForm");
     const authError = document.getElementById("authError");
     const submitBtn = document.getElementById("loginSubmitBtn");
+    if (notice) {
+        authError.textContent = notice;
+        authError.classList.add("auth-pending");
+    }
 
     loginForm.addEventListener("submit", async function (event) {
         event.preventDefault();
@@ -99,6 +104,7 @@ export function showLogin(app) {
             return;
         }
 
+        clearSessionActivity(result.user.id);
         sessionStorage.setItem(SESSION_KEY, JSON.stringify(result.user));
         window.dispatchEvent(new Event("eleksyon:navigate"));
     });

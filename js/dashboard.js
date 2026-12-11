@@ -9,6 +9,7 @@ import {
 } from "./supabase.js";
 import { renderResults } from "./results.js";
 import { renderAnnouncements } from "./announcements.js";
+import { stopSessionTimeout } from "./session-timeout.js";
 
 export function showDashboard(app, user) {
     app.innerHTML = `
@@ -141,6 +142,7 @@ export function showDashboard(app, user) {
             alert(`Could not sign out from Supabase: ${error.message}`);
             return;
         }
+        stopSessionTimeout(true);
         if (resultsChannel) {
             await removeElectionRealtimeSubscription(resultsChannel);
             resultsChannel = null;

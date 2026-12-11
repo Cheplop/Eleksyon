@@ -26,6 +26,7 @@ import {
     generateElectionKeyPair,
     hasUnlockedElectionPrivateKey
 } from "./ballot-crypto.js";
+import { stopSessionTimeout } from "./session-timeout.js";
 
 let intrusionAlertsChannel;
 let announcementsChannel;
@@ -325,6 +326,7 @@ export async function showAdmin(app, user, activeTab = "overview") {
             alert(`Could not sign out from Supabase: ${error.message}`);
             return;
         }
+        stopSessionTimeout(true);
         if (intrusionAlertsChannel) {
             await removeIntrusionAlertsSubscription(intrusionAlertsChannel);
             intrusionAlertsChannel = null;
