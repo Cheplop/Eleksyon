@@ -5,6 +5,7 @@ import {
     removeAnnouncementsSubscription,
     removeElectionRealtimeSubscription,
     subscribeToAnnouncements,
+    subscribeToElectionVotingChanges,
     subscribeToPublishedElectionResults
 } from "./supabase.js";
 import { renderResults } from "./results.js";
@@ -58,6 +59,7 @@ export function showDashboard(app, user) {
     const tabs = document.querySelectorAll(".tab-btn");
     let activeTab = "vote";
     let resultsChannel;
+    let votingControlChannel;
     let resultsRefreshTimer;
     let announcementsChannel;
 
@@ -70,6 +72,18 @@ export function showDashboard(app, user) {
         try {
             if (tabName === "vote") {
                 await renderVoting(content, user, () => switchTab("results"));
+                if (!votingControlChannel) {
+                    votingControlChannel = subscribeToElectionVotingChanges(
+                        () => {
+                            if (activeTab === "vote") {
+                                renderVoting(content, user, () => switchTab("results")).catch((error) => {
+                                    content.textContent = `Unable to refresh voting status: ${error.message}`;
+                                });
+                            }
+                        },
+                        (error) => console.error(error.message)
+                    );
+                }
             } else if (tabName === "candidates") {
                 await renderCandidates(content);
             } else if (tabName === "results") {
@@ -130,6 +144,10 @@ export function showDashboard(app, user) {
             await removeAnnouncementsSubscription(announcementsChannel);
             announcementsChannel = null;
         }
+        if (tabName !== "vote" && votingControlChannel) {
+            await removeElectionRealtimeSubscription(votingControlChannel);
+            votingControlChannel = null;
+        }
     }
 
     tabs.forEach((btn) => {
@@ -154,6 +172,10 @@ export function showDashboard(app, user) {
         if (announcementsChannel) {
             await removeAnnouncementsSubscription(announcementsChannel);
             announcementsChannel = null;
+        }
+        if (votingControlChannel) {
+            await removeElectionRealtimeSubscription(votingControlChannel);
+            votingControlChannel = null;
         }
         sessionStorage.removeItem(SESSION_KEY);
         window.dispatchEvent(new Event("eleksyon:navigate"));

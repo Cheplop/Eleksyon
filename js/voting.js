@@ -5,8 +5,10 @@ import {
     submitBallot,
     escapeHtml
 } from "./candidates.js";
+import { getElectionVotingState } from "./supabase.js";
 
 export async function renderVoting(container, user, onViewResults) {
+    const votingState = await getElectionVotingState();
     if (await hasUserVoted(user.id)) {
         container.innerHTML = `
             <div class="portal-card center-card">
@@ -16,12 +18,32 @@ export async function renderVoting(container, user, onViewResults) {
                     Thank you for participating in ELEKSYON 2026, ${escapeHtml(user.fullName)}.
                     Your ballot is protected with AES-256-GCM encryption and locked to one vote per Student ID.
                 </p>
+                ${votingState.votingOpen ? "" : '<p class="status-badge status-danger">Voting is closed.</p>'}
                 <button id="goToResultsBtn" class="btn-primary">
                     <i class="fa-solid fa-chart-bar"></i> View Live Results
                 </button>
             </div>
         `;
 
+        document
+            .getElementById("goToResultsBtn")
+            .addEventListener("click", () => onViewResults());
+        return;
+    }
+
+    if (!votingState.votingOpen) {
+        container.innerHTML = `
+            <div class="portal-card center-card">
+                <i class="fa-solid fa-lock success-icon"></i>
+                <h2>Voting Is Closed</h2>
+                <p class="portal-subtitle">
+                    The Administrator has stopped accepting ballots. Check Announcements for the official final results.
+                </p>
+                <button id="goToResultsBtn" class="btn-primary">
+                    <i class="fa-solid fa-chart-bar"></i> View Published Results
+                </button>
+            </div>
+        `;
         document
             .getElementById("goToResultsBtn")
             .addEventListener("click", () => onViewResults());

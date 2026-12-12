@@ -220,7 +220,7 @@ export async function getAnnouncements({ all = false } = {}) {
     for (let offset = 0; ; offset += pageSize) {
         let query = getSupabaseClient()
             .from("announcements")
-            .select("id, title, body, created_at, created_by")
+            .select("id, title, body, created_at, created_by, is_final_result")
             .order("created_at", { ascending: false })
             .order("id", { ascending: false });
         query = all
@@ -240,14 +240,26 @@ export async function getAnnouncements({ all = false } = {}) {
         title: announcement.title,
         body: announcement.body,
         createdAt: announcement.created_at,
-        createdBy: announcement.created_by
+        createdBy: announcement.created_by,
+        isFinalResult: announcement.is_final_result
     }));
 }
 
 export async function createAnnouncement({ title, body }) {
-    const { error } = await getSupabaseClient()
+    const supabase = getSupabaseClient();
+    const { data: userData, error: userError } = await supabase.auth.getUser();
+    throwDatabaseError("Could not verify the user publishing this announcement", userError);
+    if (!userData.user) {
+        throw new Error("Could not publish announcement: no signed-in user.");
+    }
+
+    const { error } = await supabase
         .from("announcements")
-        .insert({ title: title.trim(), body: body.trim() });
+        .insert({
+            title: title.trim(),
+            body: body.trim(),
+            created_by: userData.user.id
+        });
     throwDatabaseError("Could not publish announcement", error);
 }
 
@@ -425,6 +437,45 @@ export async function getElectionBallotCount() {
     return count || 0;
 }
 
+export async function getElectionVotingState() {
+    const [control, finalAnnouncement] = await Promise.all([
+        getSupabaseClient()
+            .from("election_control")
+            .select("voting_open, closed_at")
+            .eq("id", "current")
+            .single(),
+        getSupabaseClient()
+            .from("announcements")
+            .select("id")
+            .eq("is_final_result", true)
+            .maybeSingle()
+    ]);
+    throwDatabaseError("Could not load the election voting status", control.error);
+    throwDatabaseError(
+        "Could not check whether final results were announced",
+        finalAnnouncement.error
+    );
+    return {
+        votingOpen: control.data.voting_open,
+        closedAt: control.data.closed_at,
+        finalAnnouncementPublished: Boolean(finalAnnouncement.data)
+    };
+}
+
+export async function closeElectionVoting() {
+    const { error } = await getSupabaseClient().rpc("close_election_voting");
+    throwDatabaseError("Could not close election voting", error);
+}
+
+export async function publishFinalElectionAnnouncement(body) {
+    const { data, error } = await getSupabaseClient().rpc(
+        "publish_final_election_announcement",
+        { p_body: body }
+    );
+    throwDatabaseError("Could not publish the final results announcement", error);
+    return data;
+}
+
 export async function getPublishedElectionResults() {
     const { data, error } = await getSupabaseClient()
         .from("election_results")
@@ -474,6 +525,17 @@ export function subscribeToPublishedElectionResults(onChange, onError, onSubscri
             onChange
         )
         .subscribe((status, error) => reportRealtimeStatus(status, error, onError, onSubscribed));
+}
+
+export function subscribeToElectionVotingChanges(onChange, onError) {
+    return getSupabaseClient()
+        .channel("election-voting-control")
+        .on(
+            "postgres_changes",
+            { event: "UPDATE", schema: "public", table: "election_control" },
+            onChange
+        )
+        .subscribe((status, error) => reportRealtimeStatus(status, error, onError));
 }
 
 export function subscribeToElectionTallyChanges(onChange, onError, onSubscribed) {
@@ -546,7 +608,8 @@ export async function restoreElectionApplicationSnapshot(snapshot) {
             title: announcement.title,
             body: announcement.body,
             created_at: announcement.createdAt,
-            created_by: announcement.createdBy
+            created_by: announcement.createdBy,
+            is_final_result: announcement.isFinalResult
         }))
     });
     throwDatabaseError("Could not restore the complete application backup", error);

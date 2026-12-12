@@ -1,13 +1,16 @@
 import {POSITIONS,SESSION_KEY,getCandidates,addCandidate,deleteCandidate,getVotes,resetVotes,getAuditLogs,
     getIntrusionAlerts,dismissIntrusionAlert,getLockouts,unlockUserAccount,exportBackupData,restoreBackupData,escapeHtml,addAuditLog,
     migrateLegacyIntrusionAlerts,migrateLegacyElectionCandidates,decryptAndPublishElectionResults,
-    unlockElectionPrivateKeyFromFile} from "./candidates.js";
+    getResultsByPosition,unlockElectionPrivateKeyFromFile} from "./candidates.js";
 import { renderResults } from "./results.js";
 import { renderAnnouncements } from "./announcements.js";
 import {
     approveProfile,
     getElectionBallotCount,
     getElectionPublicKey,
+    getElectionVotingState,
+    closeElectionVoting,
+    publishFinalElectionAnnouncement,
     getPublishedElectionResults,
     getProfiles,
     getSupabaseClient,
@@ -54,10 +57,14 @@ async function checkElectionTally(user) {
     }
 
     try {
-        const [ballotCount, published] = await Promise.all([
+        const [votingState, ballotCount, published] = await Promise.all([
+            getElectionVotingState(),
             getElectionBallotCount(),
             getPublishedElectionResults()
         ]);
+        if (!votingState.votingOpen) {
+            return;
+        }
         if (ballotCount > 0 && published.ballot_count !== ballotCount) {
             await publishLatestElectionTally(user);
         }
@@ -89,6 +96,9 @@ async function publishLatestElectionTally(user) {
     electionTallyRunning = true;
     let retryQueuedUpdate = false;
     try {
+        if (!(await getElectionVotingState()).votingOpen) {
+            return;
+        }
         do {
             electionTallyQueued = false;
             const ballotCount = await getElectionBallotCount();
@@ -119,6 +129,48 @@ async function publishLatestElectionTally(user) {
     }
 }
 
+function buildFinalResultsAnnouncement(ballotCount, results) {
+    const details = results
+        .filter((group) => group.candidates.length > 0)
+        .map(
+            (group) =>
+                `${group.position}: ${group.candidates
+                    .map((candidate) => `${candidate.name} - ${candidate.votes}`)
+                    .join(", ")}`
+        );
+    const detailedBody = [
+        `Voting is closed. Official final tally: ${ballotCount} ballot(s).`,
+        ...details
+    ].join("\n");
+    if (detailedBody.length <= 2000) {
+        return detailedBody;
+    }
+
+    const winners = results
+        .filter((group) => group.candidates.length > 0)
+        .map((group) => {
+            const highestVoteCount = group.candidates[0].votes;
+            if (highestVoteCount === 0) {
+                return `${group.position}: No votes were recorded.`;
+            }
+            const tiedCandidates = group.candidates.filter(
+                (candidate) => candidate.votes === highestVoteCount
+            );
+            return `${group.position}: ${tiedCandidates
+                .map((candidate) => `${candidate.name} (${candidate.votes})`)
+                .join(", ")}`;
+        });
+    const summaryBody = [
+        `Voting is closed. Official final tally: ${ballotCount} ballot(s).`,
+        ...winners,
+        "Full candidate totals are available in the Results tab."
+    ].join("\n");
+    if (summaryBody.length > 2000) {
+        throw new Error("Final results are too long to fit in one announcement.");
+    }
+    return summaryBody;
+}
+
 function formatTime(iso) {
     return new Date(iso).toLocaleString();
 }
@@ -128,11 +180,12 @@ export async function showAdmin(app, user, activeTab = "overview") {
     const users = await getProfiles();
     const studentsCount = users.filter((u) => u.role === "student" && u.status === "approved").length;
     await migrateLegacyElectionCandidates(user);
-    const [ballotCount, candidates, votes, submittedVoters] = await Promise.all([
+    const [ballotCount, candidates, votes, submittedVoters, votingState] = await Promise.all([
         getElectionBallotCount(),
         getCandidates(),
         isAdmin ? getVotes() : Promise.resolve([]),
-        getSubmittedVoterIds()
+        getSubmittedVoterIds(),
+        getElectionVotingState()
     ]);
     await migrateLegacyIntrusionAlerts(user);
     const alerts = await getIntrusionAlerts();
@@ -248,13 +301,20 @@ export async function showAdmin(app, user, activeTab = "overview") {
     }
 
     if (activeTab === "overview") {
-        await renderOverviewTab(tabContent, app, user, isAdmin, candidates);
+        await renderOverviewTab(
+            tabContent,
+            app,
+            user,
+            isAdmin,
+            candidates,
+            votingState.votingOpen
+        );
     } else if (activeTab === "announcements") {
         await renderAnnouncements(tabContent, user);
     } else if (activeTab === "audit") {
         renderAuditTab(tabContent, app, user, isAdmin, users, alerts, new Set(submittedVoters));
     } else if (activeTab === "security_data" && isAdmin) {
-        await renderSecurityDataTab(tabContent, app, user, users, votes);
+        await renderSecurityDataTab(tabContent, app, user, users, votes, votingState);
     }
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -359,7 +419,7 @@ export async function showAdmin(app, user, activeTab = "overview") {
     });
 }
 
-async function renderOverviewTab(container, app, user, isAdmin, candidates) {
+async function renderOverviewTab(container, app, user, isAdmin, candidates, votingOpen) {
     if (!isAdmin) {
         container.innerHTML = `
             <div class="rbac-notice">
@@ -367,6 +427,7 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
                 <strong>Role-Based Access Control (Staff Role):</strong>
                 You can monitor live turnout, unlock student accounts, review security logs, and publish announcements to all signed-in users.
                 Candidate management, vote resets, and database backup/restore are restricted to Election Administrators.
+                Voting is currently ${votingOpen ? "open" : "closed"}.
             </div>
             <div id="staffResultsContainer"></div>
         `;
@@ -386,9 +447,13 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
                 <td>${escapeHtml(c.position)}</td>
                 <td>${escapeHtml(c.party)}</td>
                 <td>
-                    <button class="btn-danger delete-btn" data-id="${escapeHtml(c.id)}">
-                        <i class="fa-solid fa-trash"></i> Remove
-                    </button>
+                    ${
+                        votingOpen
+                            ? `<button class="btn-danger delete-btn" data-id="${escapeHtml(c.id)}">
+                                   <i class="fa-solid fa-trash"></i> Remove
+                               </button>`
+                            : '<span class="status-badge status-muted">Locked</span>'
+                    }
                 </td>
             </tr>
         `
@@ -397,26 +462,30 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
 
     container.innerHTML = `
         <div class="portal-card">
-            <h2>Add Candidate</h2>
-            <p class="portal-subtitle">All form inputs are validated and screened for SQL injection or script payloads.</p>
-            <form id="addCandidateForm" class="admin-form">
-                <input type="text" id="candName" placeholder="Candidate Full Name" required>
-                <select id="candPosition">${positionOptions}</select>
-                <input type="text" id="candParty" placeholder="Partylist (e.g. Unity Party)" required>
-                <input type="text" id="candPlatform" placeholder="Short Platform / Advocacy" required>
-                <button type="submit" class="btn-primary">
-                    <i class="fa-solid fa-plus"></i> Add Candidate
-                </button>
-            </form>
-            <p id="candFormError" class="inline-error"></p>
+            <h2>Manage Candidates</h2>
+            ${
+                votingOpen
+                    ? `<p class="portal-subtitle">All form inputs are validated and screened for SQL injection or script payloads.</p>
+                       <form id="addCandidateForm" class="admin-form">
+                           <input type="text" id="candName" placeholder="Candidate Full Name" required>
+                           <select id="candPosition">${positionOptions}</select>
+                           <input type="text" id="candParty" placeholder="Partylist (e.g. Unity Party)" required>
+                           <input type="text" id="candPlatform" placeholder="Short Platform / Advocacy" required>
+                           <button type="submit" class="btn-primary">
+                               <i class="fa-solid fa-plus"></i> Add Candidate
+                           </button>
+                       </form>
+                       <p id="candFormError" class="inline-error"></p>`
+                    : '<p class="portal-subtitle">Candidate changes are locked because voting is closed.</p>'
+            }
         </div>
 
         <div class="portal-card">
             <div class="results-header">
-                <h2>Manage Candidates</h2>
-                <button id="resetVotesBtn" class="btn-danger">
+                <h2>Candidate List</h2>
+                ${votingOpen ? `<button id="resetVotesBtn" class="btn-danger">
                     <i class="fa-solid fa-rotate-left"></i> Reset All Votes
-                </button>
+                </button>` : ""}
             </div>
             <div class="table-wrap">
                 <table class="admin-table">
@@ -440,7 +509,8 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
 
     await renderResults(document.getElementById("adminResultsContainer"));
 
-    document.getElementById("addCandidateForm").addEventListener("submit", async (e) => {
+    if (votingOpen) {
+        document.getElementById("addCandidateForm").addEventListener("submit", async (e) => {
         e.preventDefault();
         let result;
         try {
@@ -467,7 +537,8 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
         } catch (error) {
             document.getElementById("candFormError").textContent = error.message;
         }
-    });
+        });
+    }
 
     document.querySelectorAll(".delete-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -486,7 +557,8 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
         });
     });
 
-    document.getElementById("resetVotesBtn").addEventListener("click", async () => {
+    if (votingOpen) {
+        document.getElementById("resetVotesBtn").addEventListener("click", async () => {
         if (confirm("Clear all submitted votes? This cannot be undone.")) {
             try {
                 const result = await resetVotes(user);
@@ -499,7 +571,8 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates) {
                 alert(error.message);
             }
         }
-    });
+        });
+    }
 }
 
 function renderAuditTab(container, app, user, isAdmin, users, alerts, submittedVoters) {
@@ -674,7 +747,7 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts, submittedV
     });
 }
 
-async function renderSecurityDataTab(container, app, user, users, votes) {
+async function renderSecurityDataTab(container, app, user, users, votes, votingState) {
     const keyConfig = await getElectionPublicKey();
     const encryptedVoteRows = votes
         .map(
@@ -698,10 +771,14 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
                 <button type="submit" class="btn-outline">Unlock Private Key for This Session</button>
             </form>
             <p id="electionKeyStatus" class="backup-status"></p>
-            <button id="publishResultsBtn" class="btn-primary" ${hasUnlockedElectionPrivateKey() ? "" : "disabled"}>
-                <i class="fa-solid fa-calculator"></i> Decrypt & Publish Results
-            </button>
-            <p class="portal-subtitle">With the key unlocked, this Admin session automatically tallies new ballots and saves results to Supabase. You can also publish the current tally manually.</p>
+            ${
+                votingState.votingOpen
+                    ? `<button id="publishResultsBtn" class="btn-primary" ${hasUnlockedElectionPrivateKey() ? "" : "disabled"}>
+                           <i class="fa-solid fa-calculator"></i> Decrypt & Publish Live Tally
+                       </button>
+                       <p class="portal-subtitle">With the key unlocked, this Admin session automatically updates the live tally while voting is open.</p>`
+                    : '<p class="portal-subtitle">Voting is closed. The tally is no longer updated automatically.</p>'
+            }
             <div id="adminPublishedResults"></div>
         `
         : `
@@ -728,6 +805,33 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
         .join("");
 
     container.innerHTML = `
+        <div class="portal-card">
+            <h2>Voting Control</h2>
+            ${
+                votingState.votingOpen
+                    ? `<p class="portal-subtitle">Voting is open. Closing it permanently stops new ballots and locks candidate changes and vote resets.</p>
+                       <button id="closeVotingBtn" class="btn-danger">
+                           <i class="fa-solid fa-lock"></i> Close Voting
+                       </button>`
+                    : `<p class="portal-subtitle">Voting was closed${votingState.closedAt ? ` on ${escapeHtml(formatTime(votingState.closedAt))}` : ""}. New ballots and candidate changes are blocked.</p>
+                       <p class="portal-subtitle">${
+                           votingState.finalAnnouncementPublished
+                               ? "The official final results announcement has been published."
+                               : hasUnlockedElectionPrivateKey()
+                                   ? "Decrypt the final tally and publish it to the Announcements tab."
+                                   : "Unlock the private key below to decrypt and announce the final results."
+                       }</p>
+                       ${
+                           votingState.finalAnnouncementPublished
+                               ? ""
+                               : `<button id="publishFinalResultsBtn" class="btn-primary" ${hasUnlockedElectionPrivateKey() ? "" : "disabled"}>
+                                      <i class="fa-solid fa-bullhorn"></i> Publish Final Results & Announcement
+                                  </button>`
+                       }`
+            }
+            <p id="electionControlStatus" class="backup-status" aria-live="polite"></p>
+        </div>
+
         <div class="portal-card">
             <h2>Private Ballot Encryption Key</h2>
             ${keyManagementHtml}
@@ -796,6 +900,46 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
 
     const backupStatus = document.getElementById("backupStatus");
     const electionKeyStatus = document.getElementById("electionKeyStatus");
+    const electionControlStatus = document.getElementById("electionControlStatus");
+
+    if (votingState.votingOpen) {
+        document.getElementById("closeVotingBtn").addEventListener("click", async () => {
+            if (!confirm("Close voting permanently? No new ballots can be submitted after this.")) {
+                return;
+            }
+            const button = document.getElementById("closeVotingBtn");
+            button.disabled = true;
+            try {
+                await closeElectionVoting();
+                await showAdmin(app, user, "security_data");
+            } catch (error) {
+                electionControlStatus.textContent = error.message;
+                button.disabled = false;
+            }
+        });
+    } else if (!votingState.finalAnnouncementPublished && hasUnlockedElectionPrivateKey()) {
+        document.getElementById("publishFinalResultsBtn").addEventListener("click", async () => {
+            const button = document.getElementById("publishFinalResultsBtn");
+            button.disabled = true;
+            electionControlStatus.textContent = "";
+            try {
+                const tally = await decryptAndPublishElectionResults(user);
+                if (!tally.ok) {
+                    throw new Error(tally.message);
+                }
+                const results = await getResultsByPosition();
+                const body = buildFinalResultsAnnouncement(tally.ballotCount, results);
+                const announced = await publishFinalElectionAnnouncement(body);
+                electionControlStatus.textContent = announced
+                    ? "Final tally published and announced to all signed-in users."
+                    : "An official final results announcement already exists.";
+                await showAdmin(app, user, "security_data");
+            } catch (error) {
+                electionControlStatus.textContent = error.message;
+                button.disabled = false;
+            }
+        });
+    }
 
     if (!keyConfig) {
         document.getElementById("generateElectionKeyForm").addEventListener("submit", async (event) => {
@@ -845,23 +989,25 @@ async function renderSecurityDataTab(container, app, user, users, votes) {
             }
         });
 
-        document.getElementById("publishResultsBtn").addEventListener("click", async () => {
-            const button = document.getElementById("publishResultsBtn");
-            button.disabled = true;
-            try {
-                const result = await decryptAndPublishElectionResults(user);
-                if (!result.ok) {
-                    electionKeyStatus.textContent = result.message;
-                    return;
+        if (votingState.votingOpen) {
+            document.getElementById("publishResultsBtn").addEventListener("click", async () => {
+                const button = document.getElementById("publishResultsBtn");
+                button.disabled = true;
+                try {
+                    const result = await decryptAndPublishElectionResults(user);
+                    if (!result.ok) {
+                        electionKeyStatus.textContent = result.message;
+                        return;
+                    }
+                    electionKeyStatus.textContent = `Published results for ${result.ballotCount} encrypted ballot(s).`;
+                    await renderResults(document.getElementById("adminPublishedResults"));
+                } catch (error) {
+                    electionKeyStatus.textContent = error.message;
+                } finally {
+                    button.disabled = !hasUnlockedElectionPrivateKey();
                 }
-                electionKeyStatus.textContent = `Published results for ${result.ballotCount} encrypted ballot(s).`;
-                await renderResults(document.getElementById("adminPublishedResults"));
-            } catch (error) {
-                electionKeyStatus.textContent = error.message;
-            } finally {
-                button.disabled = !hasUnlockedElectionPrivateKey();
-            }
-        });
+            });
+        }
         await renderResults(document.getElementById("adminPublishedResults"));
     }
 

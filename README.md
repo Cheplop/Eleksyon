@@ -49,7 +49,10 @@ automatically time out after 2 minutes without activity.
    trusts a role or account type sent by the browser, preventing someone from
    registering as admin/staff.
 
-   
+If the app reports `permission denied` for a table or function, run the complete
+latest `supabase/schema.sql` in the Supabase project whose URL is configured in
+`.env.local`. Confirm the SQL Editor reports success, then sign out and back in.
+Do not solve permission errors by putting a service-role key in the browser app.
 
 ## Test accounts
 
@@ -90,6 +93,14 @@ tally in the meantime. Old `eleksyon-v2` backups contain
 browser-local ballots encrypted by a different key and cannot be restored into
 the shared election database; existing browser-local ballots are not migrated.
 
+When voting ends, an Admin can choose **Close Voting** in **Encryption &
+Backup**. Closing is permanent for the current election: the database rejects
+new ballots and locks candidate changes and vote resets. After unlocking the
+private key, choose **Publish Final Results & Announcement** to decrypt the
+final tally and publish one official results notice for all signed-in users.
+The election's open/closed state is included in new backups; restoring an open
+backup never reopens an election that is already closed.
+
 Intrusion alerts are shared between signed-in Admin and Election Staff accounts.
 New alerts appear live while a staff dashboard is open, and only Admins can
 dismiss them. On the first Admin dashboard load, existing alerts in that
@@ -101,8 +112,8 @@ remove their own notices, and Admins can remove any notice.
 
 Admins can download a complete application-data backup from **Encryption &
 Backup**. It includes public profile records, election data, announcements,
-intrusion alerts, and the current browser's most recent 200 audit entries and
-lockouts. It does not create, remove, or include Supabase Auth accounts or
+voting status, intrusion alerts, and the current browser's most recent 200 audit
+entries and lockouts. It does not create, remove, or include Supabase Auth accounts or
 passwords, so matching Auth users (with the same UUIDs) must already exist in
 the target project to restore profile records. Treat backups as confidential:
 they contain student profile information. The password-protected private

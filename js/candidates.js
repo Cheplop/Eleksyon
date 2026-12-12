@@ -4,6 +4,8 @@ import {
     dismissSupabaseIntrusionAlert,
     getElectionCandidates,
     getElectionPublicKey,
+    getElectionVotingState,
+    closeElectionVoting,
     getEncryptedBallots,
     getAnnouncements,
     getIntrusionAlerts as getSupabaseIntrusionAlerts,
@@ -488,6 +490,9 @@ export async function migrateLegacyElectionCandidates(actor) {
     if (actor?.role !== "admin") {
         return;
     }
+    if (!(await getElectionVotingState()).votingOpen) {
+        return;
+    }
 
     const savedCandidates = localStorage.getItem(KEYS.CANDIDATES);
     if (!savedCandidates) {
@@ -575,6 +580,11 @@ export async function hasUserVoted(userId) {
 }
 
 export async function submitBallot(userId, selections, auditActor = userId) {
+    const votingState = await getElectionVotingState();
+    if (!votingState.votingOpen) {
+        return { ok: false, message: "Voting is closed; ballots are no longer being accepted." };
+    }
+
     if (await hasUserVoted(userId)) {
         addAuditLog(auditActor, "DUPLICATE_VOTE_BLOCKED", "Blocked repeat ballot submission.", "BLOCKED");
         return { ok: false, message: "You have already voted." };
@@ -692,7 +702,17 @@ export async function exportBackupData(actor) {
         return { ok: false, message: "Access Denied: Only Administrators can create backups." };
     }
 
-    const [alerts, candidates, ballots, submittedVoters, results, cryptoConfig, profiles, announcements] = await Promise.all([
+    const [
+        alerts,
+        candidates,
+        ballots,
+        submittedVoters,
+        results,
+        cryptoConfig,
+        profiles,
+        announcements,
+        votingState
+    ] = await Promise.all([
         getSupabaseIntrusionAlerts({ all: true }),
         getElectionCandidates(true),
         getVotes(),
@@ -700,10 +720,11 @@ export async function exportBackupData(actor) {
         getPublishedElectionResults(),
         getElectionPublicKey(),
         getProfiles(),
-        getAnnouncements({ all: true })
+        getAnnouncements({ all: true }),
+        getElectionVotingState()
     ]);
     const payload = {
-        version: "eleksyon-v4",
+        version: "eleksyon-v5",
         exportedAt: new Date().toISOString(),
         exportedBy: actor.studentId,
         data: {
@@ -711,6 +732,7 @@ export async function exportBackupData(actor) {
             candidates,
             ballots,
             submittedVoters,
+            votingOpen: votingState.votingOpen,
             results,
             publicKey: cryptoConfig?.public_key || null,
             audit: getAuditLogs(),
@@ -737,7 +759,7 @@ export async function restoreBackupData(jsonText, actor) {
     }
 
     if (
-        !["eleksyon-v3", "eleksyon-v4"].includes(parsed?.version) ||
+        !["eleksyon-v3", "eleksyon-v4", "eleksyon-v5"].includes(parsed?.version) ||
         !parsed?.data ||
         !Array.isArray(parsed.data.candidates) ||
         !Array.isArray(parsed.data.ballots) ||
@@ -745,7 +767,8 @@ export async function restoreBackupData(jsonText, actor) {
         !parsed.data.results ||
         (parsed.data.publicKey !== null && typeof parsed.data.publicKey !== "object") ||
         (parsed.data.alerts !== undefined && !Array.isArray(parsed.data.alerts)) ||
-        (parsed.version === "eleksyon-v4" &&
+        (parsed.data.votingOpen !== undefined && typeof parsed.data.votingOpen !== "boolean") ||
+        (["eleksyon-v4", "eleksyon-v5"].includes(parsed.version) &&
             (!Array.isArray(parsed.data.profiles) || !Array.isArray(parsed.data.announcements)))
     ) {
         if (parsed?.version === "eleksyon-v2") {
@@ -771,7 +794,7 @@ export async function restoreBackupData(jsonText, actor) {
         results: parsed.data.results,
         publicKey: parsed.data.publicKey
     };
-    if (parsed.version === "eleksyon-v4") {
+    if (["eleksyon-v4", "eleksyon-v5"].includes(parsed.version)) {
         await restoreElectionApplicationSnapshot({
             ...snapshot,
             profiles: parsed.data.profiles,
@@ -781,6 +804,9 @@ export async function restoreBackupData(jsonText, actor) {
     } else {
         await restoreElectionSnapshot(snapshot);
         await restoreSupabaseIntrusionAlerts(parsed.data.alerts || []);
+    }
+    if (parsed.data.votingOpen === false) {
+        await closeElectionVoting();
     }
     localStorage.setItem(KEYS.AUDIT, JSON.stringify(parsed.data.audit || []));
     localStorage.setItem(KEYS.LOCKOUTS, JSON.stringify(parsed.data.lockouts || {}));
