@@ -18,7 +18,7 @@ async function expireSession() {
     sessionStorage.removeItem(SESSION_KEY);
     clearElectionPrivateKey();
 
-    let notice = "You were signed out after 15 minutes of inactivity. Please sign in again.";
+    let notice = "You were signed out after 2 minutes of inactivity. Please sign in again.";
     try {
         const { error } = await getSupabaseClient().auth.signOut();
         if (error) {
@@ -53,9 +53,9 @@ async function renderApp() {
                     stopSessionTimeout(true);
                     const { error: signOutError } = await getSupabaseClient().auth.signOut();
                     if (signOutError) {
-                        loginNotice = `You were signed out after 15 minutes of inactivity, but Supabase sign-out failed: ${signOutError.message}`;
+                        loginNotice = `You were signed out after 2 minutes of inactivity, but Supabase sign-out failed: ${signOutError.message}`;
                     } else {
-                        loginNotice = "You were signed out after 15 minutes of inactivity. Please sign in again.";
+                        loginNotice = "You were signed out after 2 minutes of inactivity. Please sign in again.";
                     }
                     sessionStorage.removeItem(SESSION_KEY);
                 } else {

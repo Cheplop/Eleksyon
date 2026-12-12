@@ -1,5 +1,5 @@
-const SESSION_TIMEOUT_MS = 15 * 60 * 1000;
-const ACTIVITY_WRITE_INTERVAL_MS = 5000;
+const SESSION_TIMEOUT_MS = 2 * 60 * 1000;
+const ACTIVITY_WRITE_INTERVAL_MS = 2000;
 const LAST_ACTIVITY_PREFIX = "eleksyon_v2_last_activity_";
 
 let activeCleanup;

@@ -7,7 +7,7 @@ Eleksyon is an online voting system for university students.
 Account authentication, profiles, candidates, encrypted ballots, published
 results, intrusion alerts, and announcements use Supabase. Audit logs and
 account lockouts remain in this browser's localStorage. Signed-in sessions
-automatically time out after 15 minutes without activity.
+automatically time out after 2 minutes without activity.
 
 1. Create a Supabase project.
 2. In the Supabase SQL Editor, run the latest
