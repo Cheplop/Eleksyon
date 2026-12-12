@@ -71,7 +71,8 @@ demo audience through a private channel, and rotate them after the demo.
 
 Sign in as an Administrator first. The first Admin dashboard visit moves that
 browser's saved candidates into Supabase. In **Encryption & Backup**, generate
-the election key before students vote. Save the downloaded
+the election key, add at least one active candidate for each position, then
+choose **Enable Voting**. Save the downloaded
 `eleksyon-election-private-key.json` file and its passphrase in separate,
 secure locations. Share them with other trusted election Administrators
 separately and securely if they need to publish results. Supabase stores only
@@ -98,8 +99,24 @@ Backup**. Closing is permanent for the current election: the database rejects
 new ballots and locks candidate changes and vote resets. After unlocking the
 private key, choose **Publish Final Results & Announcement** to decrypt the
 final tally and publish one official results notice for all signed-in users.
-The election's open/closed state is included in new backups; restoring an open
-backup never reopens an election that is already closed.
+To prepare another election, first publish the current election's final
+results. The Admin can then use **Prepare Another Election** to enter a name
+and generate a fresh encryption key. Download and securely store the new
+password-protected private-key file before confirming. The old election is
+archived, and the new election starts in setup mode; add candidates, then
+choose **Enable Voting**. The database requires an installed key and at least
+one active candidate for every position before opening voting. Starting a new
+election clears the active voter-submission records, so eligible users can vote
+once in that election.
+
+The **Archived Elections** section is read-only and retains previous election
+ballots, voter participation records, candidates, tallies, and final
+announcements. Archive access is restricted to Admins. Each archive contains
+encrypted ballots, but not its private key: retain every election's private-key
+file and passphrase separately if you may need to decrypt or independently
+verify that election later. Backups include the archive snapshots and current
+election setup/open/closed state; restoring an open backup never reopens an
+election that is already closed.
 
 Intrusion alerts are shared between signed-in Admin and Election Staff accounts.
 New alerts appear live while a staff dashboard is open, and only Admins can
@@ -111,14 +128,16 @@ Admins can publish campus announcements for all signed-in users; Staff can
 remove their own notices, and Admins can remove any notice.
 
 Admins can download a complete application-data backup from **Encryption &
-Backup**. It includes public profile records, election data, announcements,
-voting status, intrusion alerts, and the current browser's most recent 200 audit
-entries and lockouts. It does not create, remove, or include Supabase Auth accounts or
-passwords, so matching Auth users (with the same UUIDs) must already exist in
-the target project to restore profile records. Treat backups as confidential:
-they contain student profile information. The password-protected private
-election key is kept separate and is never included. Audit logs and lockouts
-are local to the browser that creates or restores the backup.
+Backup**. It includes public profile records, current election data and setup
+state, archived elections, announcements, intrusion alerts, and the current
+browser's most recent 200 audit entries and lockouts. It does not create,
+remove, or include Supabase Auth accounts or passwords, so matching Auth users
+(with the same UUIDs) must already exist in the target project to restore
+profile records. Treat backups as confidential: they contain student profile
+information, voter participation records, and encrypted ballots. The
+password-protected private election keys are kept separately and are never
+included. Audit logs and lockouts are local to the browser that creates or
+restores the backup.
 
 The project URL and publishable key are public client configuration, not
 secrets. Vite injects them into browser code at runtime/build time, so moving

@@ -149,6 +149,9 @@ create table if not exists public.announcements (
 );
 
 alter table public.announcements
+    add column if not exists is_final_result boolean not null default false;
+
+alter table public.announcements
     alter column created_by set default auth.uid();
 
 create index if not exists announcements_created_at_idx
@@ -193,22 +196,45 @@ create policy "Authors and admins can remove announcements"
 revoke all on public.announcements from anon, authenticated;
 grant select, insert, delete on public.announcements to authenticated;
 
-alter table public.announcements
-    add column if not exists is_final_result boolean not null default false;
 create unique index if not exists announcements_single_final_result_idx
     on public.announcements (is_final_result)
     where is_final_result;
 
 create table if not exists public.election_control (
     id text primary key check (id = 'current'),
-    voting_open boolean not null default true,
+    election_id uuid not null unique default gen_random_uuid(),
+    election_name text not null default 'Current Election',
+    started_at timestamptz not null default now(),
+    voting_started_at timestamptz,
+    voting_open boolean not null default false,
     closed_at timestamptz,
     closed_by uuid references auth.users (id) on delete set null
 );
 
+alter table public.election_control
+    add column if not exists election_id uuid not null default gen_random_uuid(),
+    add column if not exists election_name text not null default 'Current Election',
+    add column if not exists started_at timestamptz not null default now(),
+    add column if not exists voting_started_at timestamptz;
+
+alter table public.election_control
+    alter column voting_open set default false;
+
+create unique index if not exists election_control_election_id_key
+    on public.election_control (election_id);
+
 insert into public.election_control (id)
 values ('current')
 on conflict (id) do nothing;
+
+alter table public.announcements
+    add column if not exists election_id uuid;
+
+update public.announcements
+set election_id = (select election_id from public.election_control where id = 'current')
+where is_final_result and election_id is null;
+
+drop index if exists public.announcements_single_final_result_idx;
 
 alter table public.election_control enable row level security;
 
@@ -222,6 +248,37 @@ create policy "Authenticated users can read election control"
 
 revoke all on public.election_control from anon, authenticated;
 grant select on public.election_control to authenticated;
+
+create table if not exists public.election_archives (
+    id uuid primary key default gen_random_uuid(),
+    election_id uuid not null unique,
+    election_name text not null,
+    started_at timestamptz not null,
+    voting_started_at timestamptz,
+    closed_at timestamptz not null,
+    ballot_count integer not null check (ballot_count >= 0),
+    candidates jsonb not null,
+    results jsonb,
+    final_announcement jsonb,
+    snapshot jsonb not null,
+    archived_at timestamptz not null default now()
+);
+
+create index if not exists election_archives_archived_at_idx
+    on public.election_archives (archived_at desc);
+
+alter table public.election_archives enable row level security;
+
+drop policy if exists "Admins can read archived elections"
+    on public.election_archives;
+create policy "Admins can read archived elections"
+    on public.election_archives
+    for select
+    to authenticated
+    using ((select public.is_election_admin()));
+
+revoke all on public.election_archives from anon, authenticated;
+grant select on public.election_archives to authenticated;
 
 create or replace function public.is_election_voting_open()
 returns boolean
@@ -246,6 +303,30 @@ $$;
 revoke all on function public.is_election_voting_open() from public, anon;
 grant execute on function public.is_election_voting_open() to authenticated;
 
+create or replace function public.is_election_setup_editable()
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+    open_state boolean;
+    election_closed_at timestamptz;
+begin
+    select voting_open, closed_at
+    into open_state, election_closed_at
+    from public.election_control
+    where id = 'current'
+    for update;
+
+    return found and not open_state and election_closed_at is null;
+end;
+$$;
+
+revoke all on function public.is_election_setup_editable() from public, anon;
+grant execute on function public.is_election_setup_editable() to authenticated;
+
 create or replace function public.close_election_voting()
 returns void
 language plpgsql
@@ -261,10 +342,11 @@ begin
     set voting_open = false,
         closed_at = coalesce(closed_at, now()),
         closed_by = coalesce(closed_by, auth.uid())
-    where id = 'current';
+    where id = 'current'
+      and voting_open;
 
     if not found then
-        raise exception 'Election control has not been initialized';
+        return;
     end if;
 end;
 $$;
@@ -387,11 +469,11 @@ create policy "Admins can manage election candidates"
     to authenticated
     using (
         (select public.is_election_admin())
-        and (select public.is_election_voting_open())
+        and (select public.is_election_setup_editable())
     )
     with check (
         (select public.is_election_admin())
-        and (select public.is_election_voting_open())
+        and (select public.is_election_setup_editable())
     );
 
 revoke all on public.election_candidates from anon, authenticated;
@@ -425,6 +507,65 @@ create policy "Admins can install election public key"
 revoke all on public.election_crypto_config from anon, authenticated;
 grant select, insert on public.election_crypto_config to authenticated;
 
+create or replace function public.start_election_voting()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    control_row public.election_control%rowtype;
+begin
+    if not (select public.is_election_admin()) then
+        raise exception 'Only Administrators can start voting';
+    end if;
+
+    select *
+    into control_row
+    from public.election_control
+    where id = 'current'
+    for update;
+
+    if not found then
+        raise exception 'Election control has not been initialized';
+    end if;
+    if control_row.voting_open then
+        raise exception 'Voting is already open';
+    end if;
+    if control_row.closed_at is not null then
+        raise exception 'This election is closed; prepare a new election instead';
+    end if;
+    if not exists (
+        select 1
+        from public.election_crypto_config
+        where id = 'current'
+    ) then
+        raise exception 'Install a new election encryption key before starting voting';
+    end if;
+    if exists (
+        select position_name
+        from unnest(array['President', 'Vice President', 'Secretary', 'Treasurer'])
+            as positions(position_name)
+        where not exists (
+            select 1
+            from public.election_candidates
+            where position = position_name
+              and active
+        )
+    ) then
+        raise exception 'Add at least one active candidate for every position before starting voting';
+    end if;
+
+    update public.election_control
+    set voting_open = true,
+        voting_started_at = now()
+    where id = 'current';
+end;
+$$;
+
+revoke all on function public.start_election_voting() from public, anon;
+grant execute on function public.start_election_voting() to authenticated;
+
 create table if not exists public.submitted_voters (
     user_id uuid primary key references auth.users (id) on delete cascade
 );
@@ -457,8 +598,6 @@ revoke all on function public.get_election_ballot_count() from public, anon;
 grant execute on function public.get_election_ballot_count() to authenticated;
 grant execute on function public.is_election_voting_open() to authenticated;
 grant execute on function public.close_election_voting() to authenticated;
-grant execute on function public.publish_final_election_announcement(text)
-    to authenticated;
 
 create table if not exists public.encrypted_ballots (
     id uuid primary key default gen_random_uuid(),
@@ -574,12 +713,21 @@ begin
         select 1
         from public.announcements
         where is_final_result
+          and election_id = control_row.election_id
     ) then
         return false;
     end if;
 
-    insert into public.announcements (title, body, created_by, is_final_result)
-    values ('Official Final Election Results', trim(p_body), auth.uid(), true);
+    insert into public.announcements (
+        title, body, created_by, is_final_result, election_id
+    )
+    values (
+        'Official Final Election Results',
+        trim(p_body),
+        auth.uid(),
+        true,
+        control_row.election_id
+    );
     return true;
 end;
 $$;
@@ -588,6 +736,160 @@ revoke all on function public.publish_final_election_announcement(text)
     from public, anon;
 grant execute on function public.publish_final_election_announcement(text)
     to authenticated;
+
+create or replace function public.start_next_election(
+    p_election_name text,
+    p_public_key jsonb
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    control_row public.election_control%rowtype;
+    archive_snapshot jsonb;
+    archive_id uuid := gen_random_uuid();
+    current_ballot_count integer;
+begin
+    if not (select public.is_election_admin()) then
+        raise exception 'Only Administrators can start a new election';
+    end if;
+
+    if char_length(trim(coalesce(p_election_name, ''))) not between 3 and 120 then
+        raise exception 'Election name must be between 3 and 120 characters';
+    end if;
+    if jsonb_typeof(p_public_key) is distinct from 'object'
+       or p_public_key ->> 'kty' is distinct from 'RSA'
+       or coalesce(p_public_key ->> 'n', '') = ''
+       or coalesce(p_public_key ->> 'e', '') = '' then
+        raise exception 'A valid new RSA election public key is required';
+    end if;
+
+    select *
+    into control_row
+    from public.election_control
+    where id = 'current'
+    for update;
+
+    if not found or control_row.voting_open or control_row.closed_at is null then
+        raise exception 'Close the current election before preparing another one';
+    end if;
+
+    if not exists (
+        select 1
+        from public.announcements
+        where is_final_result
+          and election_id = control_row.election_id
+    ) then
+        raise exception 'Publish the current election final results before starting another election';
+    end if;
+
+    if exists (
+        select 1
+        from public.election_crypto_config
+        where id = 'current'
+          and public_key = p_public_key
+    ) then
+        raise exception 'The next election must use a newly generated encryption key';
+    end if;
+
+    select count(*)::integer
+    into current_ballot_count
+    from public.submitted_voters;
+
+    select jsonb_build_object(
+        'electionId', control_row.election_id,
+        'electionName', control_row.election_name,
+        'startedAt', control_row.started_at,
+        'votingStartedAt', control_row.voting_started_at,
+        'closedAt', control_row.closed_at,
+        'ballotCount', current_ballot_count,
+        'publicKey', (
+            select public_key
+            from public.election_crypto_config
+            where id = 'current'
+        ),
+        'candidates', coalesce((
+            select jsonb_agg(to_jsonb(candidate) order by candidate.position, candidate.name)
+            from public.election_candidates as candidate
+        ), '[]'::jsonb),
+        'ballots', coalesce((
+            select jsonb_agg(to_jsonb(ballot) order by ballot.id)
+            from public.encrypted_ballots as ballot
+        ), '[]'::jsonb),
+        'submittedVoters', coalesce((
+            select jsonb_agg(user_id order by user_id)
+            from public.submitted_voters
+        ), '[]'::jsonb),
+        'results', (
+            select to_jsonb(result)
+            from public.election_results as result
+            where result.id = 'current'
+        ),
+        'finalAnnouncement', (
+            select to_jsonb(announcement)
+            from public.announcements as announcement
+            where announcement.is_final_result
+              and announcement.election_id = control_row.election_id
+            order by announcement.created_at desc
+            limit 1
+        )
+    )
+    into archive_snapshot;
+
+    insert into public.election_archives (
+        id,
+        election_id,
+        election_name,
+        started_at,
+        voting_started_at,
+        closed_at,
+        ballot_count,
+        candidates,
+        results,
+        final_announcement,
+        snapshot
+    )
+    values (
+        archive_id,
+        control_row.election_id,
+        control_row.election_name,
+        control_row.started_at,
+        control_row.voting_started_at,
+        control_row.closed_at,
+        current_ballot_count,
+        archive_snapshot -> 'candidates',
+        archive_snapshot -> 'results',
+        archive_snapshot -> 'finalAnnouncement',
+        archive_snapshot
+    );
+
+    delete from public.encrypted_ballots;
+    delete from public.submitted_voters;
+    delete from public.election_results;
+    delete from public.election_candidates;
+    delete from public.election_crypto_config;
+
+    insert into public.election_crypto_config (id, public_key, created_by)
+    values ('current', p_public_key, auth.uid());
+
+    update public.election_control
+    set election_id = gen_random_uuid(),
+        election_name = trim(p_election_name),
+        started_at = now(),
+        voting_started_at = null,
+        voting_open = false,
+        closed_at = null,
+        closed_by = null
+    where id = 'current';
+
+    return archive_id;
+end;
+$$;
+
+revoke all on function public.start_next_election(text, jsonb) from public, anon;
+grant execute on function public.start_next_election(text, jsonb) to authenticated;
 
 create or replace function public.submit_encrypted_ballot(
     p_key_id text,
@@ -670,8 +972,8 @@ begin
         raise exception 'Only Administrators can reset election ballots';
     end if;
 
-    if not (select public.is_election_voting_open()) then
-        raise exception 'Election ballots cannot be reset after voting is closed';
+    if not (select public.is_election_setup_editable()) then
+        raise exception 'Election ballots can only be reset while voting is being prepared';
     end if;
 
     delete from public.encrypted_ballots
@@ -844,7 +1146,13 @@ begin
 
     delete from public.announcements;
     insert into public.announcements (
-        id, title, body, created_at, created_by, is_final_result
+        id,
+        title,
+        body,
+        created_at,
+        created_by,
+        is_final_result,
+        election_id
     )
     select
         a.id,
@@ -852,14 +1160,23 @@ begin
         a.body,
         a.created_at,
         a.created_by,
-        coalesce(a.is_final_result, a.title = 'Official Final Election Results')
+        coalesce(a.is_final_result, a.title = 'Official Final Election Results'),
+        case
+            when coalesce(a.is_final_result, a.title = 'Official Final Election Results')
+                then coalesce(
+                    a.election_id,
+                    (select election_id from public.election_control where id = 'current')
+                )
+            else a.election_id
+        end
     from jsonb_to_recordset(p_announcements) as a(
         id uuid,
         title text,
         body text,
         created_at timestamptz,
         created_by uuid,
-        is_final_result boolean
+        is_final_result boolean,
+        election_id uuid
     );
 
     delete from public.intrusion_alerts;
@@ -937,6 +1254,129 @@ revoke all on function public.restore_election_application_snapshot(
 ) from public, anon;
 grant execute on function public.restore_election_application_snapshot(
     jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb
+) to authenticated;
+
+create or replace function public.restore_election_application_snapshot_v2(
+    p_profiles jsonb,
+    p_candidates jsonb,
+    p_ballots jsonb,
+    p_voters jsonb,
+    p_results jsonb,
+    p_public_key jsonb,
+    p_alerts jsonb,
+    p_announcements jsonb,
+    p_archives jsonb,
+    p_election_state jsonb
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+    current_control public.election_control%rowtype;
+begin
+    if not (select public.is_election_admin()) then
+        raise exception 'Only Administrators can restore application data';
+    end if;
+    if jsonb_typeof(p_archives) is distinct from 'array'
+       or jsonb_typeof(p_election_state) is distinct from 'object'
+       or jsonb_typeof(p_election_state -> 'votingOpen') is distinct from 'boolean'
+       or nullif(p_election_state ->> 'electionId', '') is null
+       or nullif(p_election_state ->> 'electionName', '') is null
+       or nullif(p_election_state ->> 'startedAt', '') is null then
+        raise exception 'Invalid election archive or current election status in backup';
+    end if;
+
+    select *
+    into current_control
+    from public.election_control
+    where id = 'current'
+    for update;
+
+    if not found then
+        raise exception 'Election control has not been initialized';
+    end if;
+    if current_control.closed_at is not null
+       and nullif(p_election_state ->> 'closedAt', '') is null then
+        raise exception 'A closed election cannot be reopened by restoring a backup';
+    end if;
+    if current_control.closed_at is not null
+       and coalesce((p_election_state ->> 'votingOpen')::boolean, false) then
+        raise exception 'A closed election cannot be reopened by restoring a backup';
+    end if;
+
+    perform public.restore_election_application_snapshot(
+        p_profiles,
+        p_candidates,
+        p_ballots,
+        p_voters,
+        p_results,
+        p_public_key,
+        p_alerts,
+        p_announcements
+    );
+
+    delete from public.election_archives;
+    insert into public.election_archives (
+        id,
+        election_id,
+        election_name,
+        started_at,
+        voting_started_at,
+        closed_at,
+        ballot_count,
+        candidates,
+        results,
+        final_announcement,
+        snapshot,
+        archived_at
+    )
+    select
+        archive.id,
+        archive.election_id,
+        archive.election_name,
+        archive.started_at,
+        archive.voting_started_at,
+        archive.closed_at,
+        archive.ballot_count,
+        archive.candidates,
+        archive.results,
+        archive.final_announcement,
+        archive.snapshot,
+        archive.archived_at
+    from jsonb_to_recordset(p_archives) as archive(
+        id uuid,
+        election_id uuid,
+        election_name text,
+        started_at timestamptz,
+        voting_started_at timestamptz,
+        closed_at timestamptz,
+        ballot_count integer,
+        candidates jsonb,
+        results jsonb,
+        final_announcement jsonb,
+        snapshot jsonb,
+        archived_at timestamptz
+    );
+
+    update public.election_control
+    set election_id = (p_election_state ->> 'electionId')::uuid,
+        election_name = p_election_state ->> 'electionName',
+        started_at = (p_election_state ->> 'startedAt')::timestamptz,
+        voting_started_at = nullif(p_election_state ->> 'votingStartedAt', '')::timestamptz,
+        voting_open = (p_election_state ->> 'votingOpen')::boolean,
+        closed_at = nullif(p_election_state ->> 'closedAt', '')::timestamptz,
+        closed_by = nullif(p_election_state ->> 'closedBy', '')::uuid
+    where id = 'current';
+end;
+$$;
+
+revoke all on function public.restore_election_application_snapshot_v2(
+    jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb
+) from public, anon;
+grant execute on function public.restore_election_application_snapshot_v2(
+    jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb, jsonb
 ) to authenticated;
 
 do $$

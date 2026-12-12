@@ -15,10 +15,18 @@ export async function renderVoting(container, user, onViewResults) {
                 <i class="fa-solid fa-circle-check success-icon"></i>
                 <h2>Your Vote Has Been Recorded</h2>
                 <p class="portal-subtitle">
-                    Thank you for participating in ELEKSYON 2026, ${escapeHtml(user.fullName)}.
+                    Thank you for participating in ${escapeHtml(votingState.electionName)}, ${escapeHtml(user.fullName)}.
                     Your ballot is protected with AES-256-GCM encryption and locked to one vote per Student ID.
                 </p>
-                ${votingState.votingOpen ? "" : '<p class="status-badge status-danger">Voting is closed.</p>'}
+                ${
+                    votingState.votingOpen
+                        ? ""
+                        : `<p class="status-badge status-danger">${
+                              votingState.closedAt
+                                  ? "Voting has ended for this election."
+                                  : "The next election is being prepared; voting has not opened."
+                          }</p>`
+                }
                 <button id="goToResultsBtn" class="btn-primary">
                     <i class="fa-solid fa-chart-bar"></i> View Live Results
                 </button>
@@ -32,15 +40,20 @@ export async function renderVoting(container, user, onViewResults) {
     }
 
     if (!votingState.votingOpen) {
+        const isElectionClosed = Boolean(votingState.closedAt);
         container.innerHTML = `
             <div class="portal-card center-card">
                 <i class="fa-solid fa-lock success-icon"></i>
-                <h2>Voting Is Closed</h2>
+                <h2>${isElectionClosed ? "Voting Is Closed" : "Voting Has Not Started"}</h2>
                 <p class="portal-subtitle">
-                    The Administrator has stopped accepting ballots. Check Announcements for the official final results.
+                    ${
+                        isElectionClosed
+                            ? `Voting for ${escapeHtml(votingState.electionName)} has ended. Check Announcements for the official final results.`
+                            : `${escapeHtml(votingState.electionName)} is being prepared. The Administrator has not opened voting yet.`
+                    }
                 </p>
                 <button id="goToResultsBtn" class="btn-primary">
-                    <i class="fa-solid fa-chart-bar"></i> View Published Results
+                    <i class="fa-solid fa-chart-bar"></i> View Results
                 </button>
             </div>
         `;
@@ -99,7 +112,7 @@ export async function renderVoting(container, user, onViewResults) {
 
     container.innerHTML = `
         <div class="portal-card">
-            <h2>Official Ballot</h2>
+            <h2>${escapeHtml(votingState.electionName)} Official Ballot</h2>
             <p class="portal-subtitle">Choose one candidate for each position. Selections are encrypted with AES-256-GCM before saving.</p>
             <form id="ballotForm">
                 ${ballotHtml}

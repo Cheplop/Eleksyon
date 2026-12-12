@@ -5,6 +5,7 @@ import {
     getElectionCandidates,
     getElectionPublicKey,
     getElectionVotingState,
+    getElectionArchives,
     closeElectionVoting,
     getEncryptedBallots,
     getAnnouncements,
@@ -490,7 +491,8 @@ export async function migrateLegacyElectionCandidates(actor) {
     if (actor?.role !== "admin") {
         return;
     }
-    if (!(await getElectionVotingState()).votingOpen) {
+    const votingState = await getElectionVotingState();
+    if (votingState.votingOpen || votingState.closedAt) {
         return;
     }
 
@@ -582,7 +584,12 @@ export async function hasUserVoted(userId) {
 export async function submitBallot(userId, selections, auditActor = userId) {
     const votingState = await getElectionVotingState();
     if (!votingState.votingOpen) {
-        return { ok: false, message: "Voting is closed; ballots are no longer being accepted." };
+        return {
+            ok: false,
+            message: votingState.closedAt
+                ? "Voting is closed; ballots are no longer being accepted."
+                : "Voting has not started yet; ballots are not being accepted."
+        };
     }
 
     if (await hasUserVoted(userId)) {
@@ -711,7 +718,8 @@ export async function exportBackupData(actor) {
         cryptoConfig,
         profiles,
         announcements,
-        votingState
+        votingState,
+        archives
     ] = await Promise.all([
         getSupabaseIntrusionAlerts({ all: true }),
         getElectionCandidates(true),
@@ -721,10 +729,11 @@ export async function exportBackupData(actor) {
         getElectionPublicKey(),
         getProfiles(),
         getAnnouncements({ all: true }),
-        getElectionVotingState()
+        getElectionVotingState(),
+        getElectionArchives({ includeSnapshot: true })
     ]);
     const payload = {
-        version: "eleksyon-v5",
+        version: "eleksyon-v6",
         exportedAt: new Date().toISOString(),
         exportedBy: actor.studentId,
         data: {
@@ -733,6 +742,8 @@ export async function exportBackupData(actor) {
             ballots,
             submittedVoters,
             votingOpen: votingState.votingOpen,
+            electionState: votingState,
+            archives,
             results,
             publicKey: cryptoConfig?.public_key || null,
             audit: getAuditLogs(),
@@ -759,7 +770,7 @@ export async function restoreBackupData(jsonText, actor) {
     }
 
     if (
-        !["eleksyon-v3", "eleksyon-v4", "eleksyon-v5"].includes(parsed?.version) ||
+        !["eleksyon-v3", "eleksyon-v4", "eleksyon-v5", "eleksyon-v6"].includes(parsed?.version) ||
         !parsed?.data ||
         !Array.isArray(parsed.data.candidates) ||
         !Array.isArray(parsed.data.ballots) ||
@@ -768,8 +779,14 @@ export async function restoreBackupData(jsonText, actor) {
         (parsed.data.publicKey !== null && typeof parsed.data.publicKey !== "object") ||
         (parsed.data.alerts !== undefined && !Array.isArray(parsed.data.alerts)) ||
         (parsed.data.votingOpen !== undefined && typeof parsed.data.votingOpen !== "boolean") ||
-        (["eleksyon-v4", "eleksyon-v5"].includes(parsed.version) &&
-            (!Array.isArray(parsed.data.profiles) || !Array.isArray(parsed.data.announcements)))
+        (["eleksyon-v4", "eleksyon-v5", "eleksyon-v6"].includes(parsed.version) &&
+            (!Array.isArray(parsed.data.profiles) || !Array.isArray(parsed.data.announcements))) ||
+        (parsed.version === "eleksyon-v6" &&
+            (!Array.isArray(parsed.data.archives) ||
+                !parsed.data.electionState ||
+                typeof parsed.data.electionState.votingOpen !== "boolean" ||
+                typeof parsed.data.electionState.electionId !== "string" ||
+                typeof parsed.data.electionState.electionName !== "string"))
     ) {
         if (parsed?.version === "eleksyon-v2") {
             return {
@@ -794,18 +811,20 @@ export async function restoreBackupData(jsonText, actor) {
         results: parsed.data.results,
         publicKey: parsed.data.publicKey
     };
-    if (["eleksyon-v4", "eleksyon-v5"].includes(parsed.version)) {
+    if (["eleksyon-v4", "eleksyon-v5", "eleksyon-v6"].includes(parsed.version)) {
         await restoreElectionApplicationSnapshot({
             ...snapshot,
             profiles: parsed.data.profiles,
             alerts: parsed.data.alerts || [],
-            announcements: parsed.data.announcements
+            announcements: parsed.data.announcements,
+            archives: parsed.data.archives,
+            electionState: parsed.data.electionState
         });
     } else {
         await restoreElectionSnapshot(snapshot);
         await restoreSupabaseIntrusionAlerts(parsed.data.alerts || []);
     }
-    if (parsed.data.votingOpen === false) {
+    if (parsed.version !== "eleksyon-v6" && parsed.data.votingOpen === false) {
         await closeElectionVoting();
     }
     localStorage.setItem(KEYS.AUDIT, JSON.stringify(parsed.data.audit || []));

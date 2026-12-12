@@ -241,7 +241,8 @@ export async function getAnnouncements({ all = false } = {}) {
         body: announcement.body,
         createdAt: announcement.created_at,
         createdBy: announcement.created_by,
-        isFinalResult: announcement.is_final_result
+        isFinalResult: announcement.is_final_result,
+        electionId: announcement.election_id
     }));
 }
 
@@ -438,24 +439,27 @@ export async function getElectionBallotCount() {
 }
 
 export async function getElectionVotingState() {
-    const [control, finalAnnouncement] = await Promise.all([
-        getSupabaseClient()
-            .from("election_control")
-            .select("voting_open, closed_at")
-            .eq("id", "current")
-            .single(),
-        getSupabaseClient()
-            .from("announcements")
-            .select("id")
-            .eq("is_final_result", true)
-            .maybeSingle()
-    ]);
+    const control = await getSupabaseClient()
+        .from("election_control")
+        .select("election_id, election_name, started_at, voting_started_at, voting_open, closed_at")
+        .eq("id", "current")
+        .single();
     throwDatabaseError("Could not load the election voting status", control.error);
+    const finalAnnouncement = await getSupabaseClient()
+        .from("announcements")
+        .select("id")
+        .eq("is_final_result", true)
+        .eq("election_id", control.data.election_id)
+        .maybeSingle();
     throwDatabaseError(
         "Could not check whether final results were announced",
         finalAnnouncement.error
     );
     return {
+        electionId: control.data.election_id,
+        electionName: control.data.election_name,
+        startedAt: control.data.started_at,
+        votingStartedAt: control.data.voting_started_at,
         votingOpen: control.data.voting_open,
         closedAt: control.data.closed_at,
         finalAnnouncementPublished: Boolean(finalAnnouncement.data)
@@ -467,6 +471,20 @@ export async function closeElectionVoting() {
     throwDatabaseError("Could not close election voting", error);
 }
 
+export async function startElectionVoting() {
+    const { error } = await getSupabaseClient().rpc("start_election_voting");
+    throwDatabaseError("Could not start election voting", error);
+}
+
+export async function startNextElection(electionName, publicKey) {
+    const { data, error } = await getSupabaseClient().rpc("start_next_election", {
+        p_election_name: electionName,
+        p_public_key: publicKey
+    });
+    throwDatabaseError("Could not prepare the next election", error);
+    return data;
+}
+
 export async function publishFinalElectionAnnouncement(body) {
     const { data, error } = await getSupabaseClient().rpc(
         "publish_final_election_announcement",
@@ -474,6 +492,41 @@ export async function publishFinalElectionAnnouncement(body) {
     );
     throwDatabaseError("Could not publish the final results announcement", error);
     return data;
+}
+
+export async function getElectionArchives({ includeSnapshot = false } = {}) {
+    const columns = includeSnapshot
+        ? "id, election_id, election_name, started_at, voting_started_at, closed_at, ballot_count, candidates, results, final_announcement, snapshot, archived_at"
+        : "id, election_id, election_name, started_at, voting_started_at, closed_at, ballot_count, candidates, results, final_announcement, archived_at";
+    const pageSize = includeSnapshot ? 10 : 500;
+    const data = [];
+    for (let offset = 0; ; offset += pageSize) {
+        const { data: page, error } = await getSupabaseClient()
+            .from("election_archives")
+            .select(columns)
+            .order("archived_at", { ascending: false })
+            .order("id", { ascending: true })
+            .range(offset, offset + pageSize - 1);
+        throwDatabaseError("Could not load archived elections", error);
+        data.push(...page);
+        if (page.length < pageSize) {
+            break;
+        }
+    }
+    return data.map((archive) => ({
+        id: archive.id,
+        electionId: archive.election_id,
+        electionName: archive.election_name,
+        startedAt: archive.started_at,
+        votingStartedAt: archive.voting_started_at,
+        closedAt: archive.closed_at,
+        ballotCount: archive.ballot_count,
+        candidates: archive.candidates,
+        results: archive.results,
+        finalAnnouncement: archive.final_announcement,
+        snapshot: archive.snapshot,
+        archivedAt: archive.archived_at
+    }));
 }
 
 export async function getPublishedElectionResults() {
@@ -575,7 +628,7 @@ export async function restoreElectionSnapshot(snapshot) {
 }
 
 export async function restoreElectionApplicationSnapshot(snapshot) {
-    const { error } = await getSupabaseClient().rpc("restore_election_application_snapshot", {
+    const args = {
         p_profiles: snapshot.profiles.map((profile) => ({
             id: profile.id,
             login_id: profile.loginId,
@@ -609,8 +662,32 @@ export async function restoreElectionApplicationSnapshot(snapshot) {
             body: announcement.body,
             created_at: announcement.createdAt,
             created_by: announcement.createdBy,
-            is_final_result: announcement.isFinalResult
+            is_final_result: announcement.isFinalResult,
+            election_id: announcement.electionId
         }))
-    });
+    };
+    const hasArchiveState = Array.isArray(snapshot.archives) && snapshot.electionState;
+    if (hasArchiveState) {
+        args.p_archives = snapshot.archives.map((archive) => ({
+            id: archive.id,
+            election_id: archive.electionId,
+            election_name: archive.electionName,
+            started_at: archive.startedAt,
+            voting_started_at: archive.votingStartedAt,
+            closed_at: archive.closedAt,
+            ballot_count: archive.ballotCount,
+            candidates: archive.candidates,
+            results: archive.results,
+            final_announcement: archive.finalAnnouncement,
+            snapshot: archive.snapshot,
+            archived_at: archive.archivedAt
+        }));
+        args.p_election_state = snapshot.electionState;
+    }
+
+    const functionName = hasArchiveState
+        ? "restore_election_application_snapshot_v2"
+        : "restore_election_application_snapshot";
+    const { error } = await getSupabaseClient().rpc(functionName, args);
     throwDatabaseError("Could not restore the complete application backup", error);
 }
