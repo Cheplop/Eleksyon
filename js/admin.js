@@ -257,7 +257,7 @@ export async function showAdmin(app, user, activeTab = "overview") {
                 ${
                     isAdmin
                         ? `<button class="tab-btn ${activeTab === "security_data" ? "active" : ""}" data-tab="security_data">
-                               <i class="fa-solid fa-database"></i> Encryption & Backup
+                               <i class="fa-solid fa-database"></i> Election Setup & Backup
                            </button>`
                         : ""
                 }
@@ -453,6 +453,48 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates, voti
         return;
     }
 
+    const setupKeyConfig = electionCanBeEdited ? await getElectionPublicKey() : null;
+    const readyPositions = POSITIONS.filter((position) =>
+        candidates.some((candidate) => candidate.position === position)
+    );
+    const missingPositions = POSITIONS.filter((position) => !readyPositions.includes(position));
+    const canStartVoting = Boolean(setupKeyConfig) && missingPositions.length === 0;
+    const setupGuideHtml = electionCanBeEdited
+        ? `
+            <div class="election-setup-guide">
+                <span class="election-setup-label">Election setup</span>
+                <h2>Get ${escapeHtml(votingState.electionName)} ready</h2>
+                <p>Students cannot vote until the encryption key is installed, every position has an active candidate, and you enable voting.</p>
+                <ol class="election-setup-steps">
+                    <li>
+                        <strong>Encryption key:</strong>
+                        ${setupKeyConfig ? "Ready" : "Not set up yet"}
+                    </li>
+                    <li>
+                        <strong>Candidates:</strong>
+                        ${readyPositions.length} of ${POSITIONS.length} positions ready
+                        ${
+                            missingPositions.length
+                                ? `<span class="election-setup-detail">Add a candidate for: ${escapeHtml(missingPositions.join(", "))}.</span>`
+                                : '<span class="election-setup-detail">Every position has an active candidate.</span>'
+                        }
+                    </li>
+                    <li><strong>Enable voting:</strong> This becomes available when the first two steps are complete.</li>
+                </ol>
+                <div class="election-setup-actions">
+                    ${
+                        !setupKeyConfig
+                            ? '<button id="goToEncryptionSetupBtn" class="btn-primary"><i class="fa-solid fa-key"></i> Set Up Encryption Key</button>'
+                            : canStartVoting
+                                ? '<button id="startVotingFromOverviewBtn" class="btn-primary"><i class="fa-solid fa-play"></i> Enable Voting</button>'
+                                : '<button id="goToCandidateSetupBtn" class="btn-outline"><i class="fa-solid fa-user-plus"></i> Add Missing Candidates</button>'
+                    }
+                </div>
+                <p id="overviewElectionSetupStatus" class="backup-status" aria-live="polite"></p>
+            </div>
+        `
+        : "";
+
     const positionOptions = POSITIONS.map(
         (pos) => `<option value="${escapeHtml(pos)}">${escapeHtml(pos)}</option>`
     ).join("");
@@ -479,6 +521,8 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates, voti
         .join("");
 
     container.innerHTML = `
+        ${setupGuideHtml}
+
         <div class="portal-card">
             <h2>Manage Candidates</h2>
             ${
@@ -528,6 +572,42 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates, voti
     await renderResults(document.getElementById("adminResultsContainer"));
 
     if (electionCanBeEdited) {
+        const keySetupButton = document.getElementById("goToEncryptionSetupBtn");
+        if (keySetupButton) {
+            keySetupButton.addEventListener("click", () =>
+                showAdmin(app, user, "security_data")
+            );
+        }
+
+        const candidateSetupButton = document.getElementById("goToCandidateSetupBtn");
+        if (candidateSetupButton) {
+            candidateSetupButton.addEventListener("click", () => {
+                document.getElementById("addCandidateForm")?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "center"
+                });
+                document.getElementById("candName")?.focus();
+            });
+        }
+
+        const startVotingButton = document.getElementById("startVotingFromOverviewBtn");
+        if (startVotingButton) {
+            startVotingButton.addEventListener("click", async () => {
+                if (!confirm(`Enable voting for ${votingState.electionName}? Students will be able to submit ballots, and candidate changes will be locked.`)) {
+                    return;
+                }
+                startVotingButton.disabled = true;
+                const setupStatus = document.getElementById("overviewElectionSetupStatus");
+                try {
+                    await startElectionVoting();
+                    await showAdmin(app, user, "overview");
+                } catch (error) {
+                    setupStatus.textContent = error.message;
+                    startVotingButton.disabled = false;
+                }
+            });
+        }
+
         document.getElementById("addCandidateForm").addEventListener("submit", async (e) => {
         e.preventDefault();
         let result;
@@ -768,9 +848,14 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts, submittedV
 async function renderSecurityDataTab(container, app, user, users, votes, candidates, votingState) {
     const archives = await getElectionArchives();
     const keyConfig = await getElectionPublicKey();
-    const candidatesReady = POSITIONS.every((position) =>
+    const readyPositions = POSITIONS.filter((position) =>
         candidates.some((candidate) => candidate.position === position)
     );
+    const missingPositions = POSITIONS.filter((position) => !readyPositions.includes(position));
+    const candidatesReady = missingPositions.length === 0;
+    const candidateReadinessText = candidatesReady
+        ? `All ${POSITIONS.length} positions have at least one active candidate.`
+        : `${readyPositions.length} of ${POSITIONS.length} positions ready. Add a candidate for: ${missingPositions.join(", ")}.`;
     const encryptedVoteRows = votes
         .map(
             (v) => `
@@ -786,11 +871,13 @@ async function renderSecurityDataTab(container, app, user, users, votes, candida
         .join("");
     const keyManagementHtml = keyConfig
         ? `
-            <p class="portal-subtitle">Election public key is installed. The private key is never saved in Supabase.</p>
-            <form id="unlockElectionKeyForm" class="admin-form">
+            <p class="portal-subtitle">The public key is installed for this election. The matching private-key file is usually in your browser's Downloads folder; it is not saved in Supabase. Select that file and enter its passphrase below when you need to publish results.</p>
+            <form id="unlockElectionKeyForm" class="admin-form key-action-form">
+                <label for="electionPrivateKeyFile">1. Choose this election's private-key JSON file</label>
                 <input type="file" id="electionPrivateKeyFile" accept=".json,application/json" required>
+                <label for="electionPrivateKeyPassphrase">2. Enter the passphrase you created with this key</label>
                 <input type="password" id="electionPrivateKeyPassphrase" placeholder="Private-key file passphrase" required>
-                <button type="submit" class="btn-outline">Unlock Private Key for This Session</button>
+                <button type="submit" class="btn-outline">Unlock This Election's Key</button>
             </form>
             <p id="electionKeyStatus" class="backup-status"></p>
             ${
@@ -799,14 +886,18 @@ async function renderSecurityDataTab(container, app, user, users, votes, candida
                            <i class="fa-solid fa-calculator"></i> Decrypt & Publish Live Tally
                        </button>
                        <p class="portal-subtitle">With the key unlocked, this Admin session automatically updates the live tally while voting is open.</p>`
-                    : '<p class="portal-subtitle">Voting is closed. The tally is no longer updated automatically.</p>'
+                    : votingState.closedAt
+                        ? '<p class="portal-subtitle">Voting has ended. The final tally will not update automatically; unlock this election key before publishing the official result.</p>'
+                        : '<p class="portal-subtitle">Voting has not started. The key is ready; finish candidate setup and enable voting when you are ready.</p>'
             }
             <div id="adminPublishedResults"></div>
         `
         : `
-            <p class="portal-subtitle">Generate the election key once before voting starts. Save the downloaded private-key file and its passphrase securely; losing them makes stored ballots impossible to decrypt.</p>
-            <form id="generateElectionKeyForm" class="admin-form">
+            <p class="portal-subtitle">Create one key for the election before opening voting. The protected private-key JSON file downloads to your browser's Downloads folder. Keep the file and passphrase safe; they are not saved in Supabase, and losing them means the ballots cannot be decrypted.</p>
+            <form id="generateElectionKeyForm" class="admin-form key-action-form">
+                <label for="newElectionKeyPassphrase">Create a passphrase (at least 12 characters)</label>
                 <input type="password" id="newElectionKeyPassphrase" placeholder="Private-key file passphrase (12+ characters)" minlength="12" required>
+                <label for="confirmElectionKeyPassphrase">Enter the same passphrase again</label>
                 <input type="password" id="confirmElectionKeyPassphrase" placeholder="Confirm passphrase" minlength="12" required>
                 <button type="submit" class="btn-primary">Generate Election Key & Download Private Key</button>
             </form>
@@ -874,33 +965,47 @@ async function renderSecurityDataTab(container, app, user, users, votes, candida
                            <p class="portal-subtitle">${
                                votingState.finalAnnouncementPublished
                                    ? "The official final results announcement has been published."
-                                   : "Unlock this election's private key, then publish its final tally before preparing the next election."
+                                   : "First, unlock this election's private key in the section below by selecting its JSON file and entering the passphrase. Then publish the final tally; preparing another election becomes available after that announcement."
                            }</p>
                            ${
                                votingState.finalAnnouncementPublished
-                                   ? `<form id="newElectionForm" class="admin-form">
-                                          <h3>Prepare Another Election</h3>
-                                          <p class="portal-subtitle">The previous ballots and results will be archived. Generate a fresh encryption key; keep its private-key file and passphrase safe.</p>
-                                          <input type="text" id="newElectionName" minlength="3" maxlength="120" placeholder="New election name" required>
-                                          <input type="password" id="newElectionPassphrase" minlength="12" placeholder="New key passphrase (12+ characters)" required>
-                                          <input type="password" id="confirmNewElectionPassphrase" minlength="12" placeholder="Confirm new key passphrase" required>
+                                   ? `<form id="newElectionForm" class="admin-form new-election-form">
+                                          <h3>Step 1: Prepare the next election</h3>
+                                          <p class="portal-subtitle">After you confirm, this app archives the closed election and saves the new election plus its public key to Supabase. The matching private-key file downloads to your browser's Downloads folder and is never uploaded.</p>
+                                          <label for="newElectionName">New election name</label>
+                                          <input type="text" id="newElectionName" minlength="3" maxlength="120" placeholder="For example: Student Council Election 2027" required>
+                                          <label for="newElectionPassphrase">Create a passphrase for the new private-key file</label>
+                                          <input type="password" id="newElectionPassphrase" minlength="12" autocomplete="new-password" placeholder="At least 12 characters" required>
+                                          <label for="confirmNewElectionPassphrase">Confirm the passphrase</label>
+                                          <input type="password" id="confirmNewElectionPassphrase" minlength="12" autocomplete="new-password" placeholder="Enter the same passphrase again" required>
+                                          <p class="election-key-help">Save the downloaded JSON file somewhere secure and remember this passphrase. You will need both to unlock and publish the election results later.</p>
                                           <button type="submit" class="btn-primary">
-                                              <i class="fa-solid fa-key"></i> Generate New Key & Prepare Election
+                                              <i class="fa-solid fa-key"></i> Create Election & Download Key
                                           </button>
                                       </form>`
                                    : `<button id="publishFinalResultsBtn" class="btn-primary" ${hasUnlockedElectionPrivateKey() ? "" : "disabled"}>
                                           <i class="fa-solid fa-bullhorn"></i> Publish Final Results & Announcement
                                       </button>`
                            }`
-                        : `<p class="portal-subtitle">${escapeHtml(votingState.electionName)} is being prepared. Voting remains closed until the Admin starts it.</p>
-                           <p class="portal-subtitle">${
-                               candidatesReady
-                                   ? "A new encryption key and candidates for every position are ready."
-                                   : "Add at least one active candidate for each position before starting voting."
-                           }</p>
-                           <button id="startVotingBtn" class="btn-primary" ${candidatesReady && keyConfig ? "" : "disabled"}>
-                               <i class="fa-solid fa-play"></i> Enable Voting
-                           </button>`
+                        : `<h3>Next steps for ${escapeHtml(votingState.electionName)}</h3>
+                           <ol class="election-setup-steps">
+                               <li><strong>Encryption key:</strong> ${keyConfig ? "Installed." : "Not installed yet."} ${
+                                   keyConfig
+                                       ? "The matching private-key file was downloaded when this election was prepared."
+                                       : "Create one in the Private Ballot Encryption Key section below."
+                               }</li>
+                               <li><strong>Candidates:</strong> ${escapeHtml(candidateReadinessText)}</li>
+                               <li><strong>Enable voting:</strong> Start voting after the key and all four positions are ready.</li>
+                           </ol>
+                           <div class="election-setup-actions">
+                               ${
+                                   !keyConfig
+                                       ? '<button id="goToKeyCardBtn" class="btn-outline"><i class="fa-solid fa-key"></i> Go to Key Setup</button>'
+                                       : !candidatesReady
+                                           ? '<button id="goToCandidatesBtn" class="btn-outline"><i class="fa-solid fa-user-plus"></i> Go to Candidate Setup</button>'
+                                           : '<button id="startVotingBtn" class="btn-primary"><i class="fa-solid fa-play"></i> Enable Voting</button>'
+                               }
+                           </div>`
             }
             <p id="electionControlStatus" class="backup-status" aria-live="polite"></p>
         </div>
@@ -913,7 +1018,7 @@ async function renderSecurityDataTab(container, app, user, users, votes, candida
             </div>
         </div>
 
-        <div class="portal-card">
+        <div class="portal-card" id="electionKeyCard">
             <h2>Private Ballot Encryption Key</h2>
             ${keyManagementHtml}
         </div>
@@ -1045,15 +1150,16 @@ async function renderSecurityDataTab(container, app, user, users, votes, candida
                 generatedKey = true;
                 const blob = new Blob([keyPair.privateKeyFile], { type: "application/json" });
                 const url = URL.createObjectURL(blob);
-                const link = document.createElement("a");
                 const fileTag = electionName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+                const privateKeyFileName = `eleksyon-${fileTag || "next-election"}-private-key.json`;
+                const link = document.createElement("a");
                 link.href = url;
-                link.download = `eleksyon-${fileTag || "next-election"}-private-key.json`;
+                link.download = privateKeyFileName;
                 link.click();
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
-                if (!confirm("A new password-protected private-key file was downloaded. Save it safely before continuing. This starts a new election with a fresh public key and archives the previous election. Continue?")) {
+                if (!confirm(`The file ${privateKeyFileName} was downloaded to your browser's Downloads folder. Before continuing, move it to a safe place and remember its passphrase. This app will then archive the closed election and install the new public key. Continue?`)) {
                     clearElectionPrivateKey();
-                    electionControlStatus.textContent = "New election cancelled. The previous election remains archived and closed.";
+                    electionControlStatus.textContent = "Cancelled. The previous election is unchanged. The downloaded key file is unused; delete it if you do not need it.";
                     button.disabled = false;
                     return;
                 }
@@ -1065,22 +1171,51 @@ async function renderSecurityDataTab(container, app, user, users, votes, candida
                 if (generatedKey) {
                     clearElectionPrivateKey();
                 }
-                electionControlStatus.textContent = `Could not prepare the new election: ${error.message}`;
+                if (/delete requires a where clause/i.test(error.message)) {
+                    electionControlStatus.textContent = "Supabase is still using the older election-start function. Run the latest complete supabase/schema.sql in the Supabase SQL Editor, then try again. This attempt was rejected, so the old election remains closed and no new election was created. The downloaded key from this failed attempt is not installed; delete it and generate a fresh key after updating the schema.";
+                } else {
+                    electionControlStatus.textContent = `Could not prepare the new election: ${error.message}. The election-start request failed; check the current election status before retrying.`;
+                }
                 button.disabled = false;
             }
         });
     } else if (!votingState.votingOpen && !votingState.closedAt) {
-        document.getElementById("startVotingBtn").addEventListener("click", async () => {
-            const button = document.getElementById("startVotingBtn");
-            button.disabled = true;
-            try {
-                await startElectionVoting();
-                await showAdmin(app, user, "security_data");
-            } catch (error) {
-                electionControlStatus.textContent = error.message;
-                button.disabled = false;
-            }
-        });
+        const keyNavigationButton = document.getElementById("goToKeyCardBtn");
+        if (keyNavigationButton) {
+            keyNavigationButton.addEventListener("click", () => {
+                document.getElementById("electionKeyCard")?.scrollIntoView({
+                    behavior: "smooth",
+                    block: "center"
+                });
+                document.getElementById("newElectionKeyPassphrase")?.focus();
+            });
+        }
+
+        const candidateNavigationButton = document.getElementById("goToCandidatesBtn");
+        if (candidateNavigationButton) {
+            candidateNavigationButton.addEventListener("click", () => {
+                showAdmin(app, user, "overview").catch((error) => {
+                    electionControlStatus.textContent = error.message;
+                });
+            });
+        }
+
+        const startVotingButton = document.getElementById("startVotingBtn");
+        if (startVotingButton) {
+            startVotingButton.addEventListener("click", async () => {
+                if (!confirm(`Enable voting for ${votingState.electionName}? Students will be able to submit ballots, and candidate changes will be locked.`)) {
+                    return;
+                }
+                startVotingButton.disabled = true;
+                try {
+                    await startElectionVoting();
+                    await showAdmin(app, user, "security_data");
+                } catch (error) {
+                    electionControlStatus.textContent = error.message;
+                    startVotingButton.disabled = false;
+                }
+            });
+        }
     }
 
     if (!keyConfig) {
@@ -1097,17 +1232,24 @@ async function renderSecurityDataTab(container, app, user, users, votes, candida
                 const blob = new Blob([keyPair.privateKeyFile], { type: "application/json" });
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement("a");
+                const fileTag = votingState.electionName
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, "-")
+                    .replace(/^-|-$/g, "");
+                const privateKeyFileName = `eleksyon-${fileTag || "election"}-private-key.json`;
                 link.href = url;
-                link.download = "eleksyon-election-private-key.json";
+                link.download = privateKeyFileName;
                 link.click();
                 setTimeout(() => URL.revokeObjectURL(url), 1000);
-                if (!confirm("A password-protected private-key file was downloaded. Save it safely before continuing. Install the matching public key for this election?")) {
-                    electionKeyStatus.textContent = "Key setup cancelled. No election public key was saved.";
+                if (!confirm(`The file ${privateKeyFileName} was downloaded to your browser's Downloads folder. Save it somewhere safe and remember the passphrase. Install its matching public key for ${votingState.electionName}?`)) {
+                    clearElectionPrivateKey();
+                    electionKeyStatus.textContent = "Key setup cancelled. The downloaded key is unused; delete it if you do not need it.";
                     return;
                 }
                 await installElectionPublicKey(keyPair.publicKey);
                 await showAdmin(app, user, "security_data");
             } catch (error) {
+                clearElectionPrivateKey();
                 electionKeyStatus.textContent = error.message;
             }
         });

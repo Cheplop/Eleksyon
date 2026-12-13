@@ -53,6 +53,9 @@ If the app reports `permission denied` for a table or function, run the complete
 latest `supabase/schema.sql` in the Supabase project whose URL is configured in
 `.env.local`. Confirm the SQL Editor reports success, then sign out and back in.
 Do not solve permission errors by putting a service-role key in the browser app.
+If preparing an election reports `DELETE requires a WHERE clause`, the project
+is still running an older election-start function. Apply the complete latest
+schema file, confirm it succeeds, then refresh the app before trying again.
 
 ## Test accounts
 
@@ -69,14 +72,22 @@ demo audience through a private channel, and rotate them after the demo.
 
 ## Shared voting and ballot encryption
 
-Sign in as an Administrator first. The first Admin dashboard visit moves that
-browser's saved candidates into Supabase. In **Encryption & Backup**, generate
-the election key, add at least one active candidate for each position, then
-choose **Enable Voting**. Save the downloaded
-`eleksyon-election-private-key.json` file and its passphrase in separate,
-secure locations. Share them with other trusted election Administrators
-separately and securely if they need to publish results. Supabase stores only
-the public key.
+### Starting the first election
+
+1. Sign in as an Administrator. Add at least one active candidate for each
+   position in **Overview & Candidates**.
+2. Open **Election Setup & Backup** and generate the election key. The
+   password-protected private-key JSON file downloads to your browser's
+   **Downloads** folder; it is not placed in the project folder or Supabase.
+3. Move the file to secure storage and keep its passphrase separately. Return
+   to **Overview & Candidates** and choose **Enable Voting** once the key and
+   all positions are ready. The setup checklist also links to key setup and
+   enables voting when setup is complete.
+
+Supabase stores only the public key. The Admin must select the matching
+private-key file and enter its passphrase later to publish results. Share the
+file and passphrase separately and securely with trusted election Admins who
+need to publish results.
 
 Each ballot is encrypted with a new AES-256-GCM key and IV; that AES key is
 wrapped using the election RSA public key. The encrypted ballot is stored
@@ -94,20 +105,23 @@ tally in the meantime. Old `eleksyon-v2` backups contain
 browser-local ballots encrypted by a different key and cannot be restored into
 the shared election database; existing browser-local ballots are not migrated.
 
-When voting ends, an Admin can choose **Close Voting** in **Encryption &
+When voting ends, an Admin can choose **Close Voting** in **Election Setup &
 Backup**. Closing is permanent for the current election: the database rejects
 new ballots and locks candidate changes and vote resets. After unlocking the
 private key, choose **Publish Final Results & Announcement** to decrypt the
 final tally and publish one official results notice for all signed-in users.
 To prepare another election, first publish the current election's final
-results. The Admin can then use **Prepare Another Election** to enter a name
-and generate a fresh encryption key. Download and securely store the new
-password-protected private-key file before confirming. The old election is
-archived, and the new election starts in setup mode; add candidates, then
-choose **Enable Voting**. The database requires an installed key and at least
-one active candidate for every position before opening voting. Starting a new
-election clears the active voter-submission records, so eligible users can vote
-once in that election.
+results. In **Election Setup & Backup**, open **Voting Control** and use
+**Prepare Another Election** to enter a name and create a fresh encryption key. The browser
+downloads a named private-key JSON file to its **Downloads** folder. Save that
+file and remember its passphrase before confirming. Confirming archives the
+previous election and installs the matching public key in Supabase; the private
+key file itself is never uploaded. Then go to **Overview & Candidates**, add
+at least one active candidate per position, and select **Enable Voting** from
+the setup checklist (or return to **Election Setup & Backup**). The database
+requires an installed key and candidates for every position before opening
+voting. Starting a new election clears the active voter-submission records, so
+eligible users can vote once in that election.
 
 The **Archived Elections** section is read-only and retains previous election
 ballots, voter participation records, candidates, tallies, and final
@@ -127,7 +141,7 @@ Realtime publication required for automatic live tallying. Election Staff and
 Admins can publish campus announcements for all signed-in users; Staff can
 remove their own notices, and Admins can remove any notice.
 
-Admins can download a complete application-data backup from **Encryption &
+Admins can download a complete application-data backup from **Election Setup &
 Backup**. It includes public profile records, current election data and setup
 state, archived elections, announcements, intrusion alerts, and the current
 browser's most recent 200 audit entries and lockouts. It does not create,

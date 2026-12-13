@@ -761,3 +761,112 @@ p.auth-alert-box {
     color: #1f7a44;
     font-weight: 500;
 }
+
+.portal-wrapper .election-setup-guide {
+    padding: 22px 26px;
+    border: 1px solid #e5e7eb;
+    border-left: 5px solid #fcb315;
+    border-radius: 12px;
+    background: #ffffff;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+
+.portal-wrapper .election-setup-label {
+    display: inline-block;
+    margin-bottom: 6px;
+    color: #946200;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.portal-wrapper .election-setup-steps {
+    display: grid;
+    gap: 8px;
+    margin: 14px 0;
+    padding-left: 24px;
+    color: #334155;
+    font-size: 14px;
+}
+
+.portal-wrapper .election-setup-detail {
+    display: block;
+    margin-top: 2px;
+    color: #6b7280;
+    font-size: 13px;
+}
+
+.portal-wrapper .election-setup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 14px;
+}
+
+.portal-wrapper .admin-form.new-election-form {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    max-width: 620px;
+    gap: 8px;
+    margin-top: 16px;
+}
+
+.portal-wrapper .admin-form.key-action-form {
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
+    max-width: 620px;
+}
+
+.portal-wrapper .key-action-form label {
+    margin-top: 4px;
+    color: #334155;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.portal-wrapper .key-action-form input {
+    width: 100%;
+    min-width: 0;
+}
+
+.portal-wrapper .key-action-form button {
+    justify-self: start;
+    margin-top: 6px;
+}
+
+.portal-wrapper .new-election-form label {
+    margin-top: 4px;
+    color: #334155;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.portal-wrapper .new-election-form input {
+    width: 100%;
+    min-width: 0;
+}
+
+.portal-wrapper .new-election-form button {
+    justify-self: start;
+    margin-top: 6px;
+}
+
+.portal-wrapper .election-key-help {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: #f7f7fc;
+    color: #475569;
+    font-size: 13px;
+}
+
+@media (max-width: 640px) {
+    .portal-wrapper .portal-card,
+    .portal-wrapper .election-setup-guide {
+        padding: 18px;
+    }
+
+    .portal-wrapper .new-election-form button {
+        width: 100%;
+    }
+}
