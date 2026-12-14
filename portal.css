@@ -680,6 +680,16 @@ p.auth-alert-box {
     overflow-x: auto;
 }
 
+.portal-wrapper .table-wrap-scroll {
+    overflow-y: auto;
+}
+
+.portal-wrapper .table-wrap-scroll .admin-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+}
+
 .portal-wrapper .admin-table {
     width: 100%;
     border-collapse: collapse;

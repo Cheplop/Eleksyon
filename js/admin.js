@@ -750,7 +750,7 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts, submittedV
         <div class="portal-card">
             <h2>Registered Accounts & Lockout Control</h2>
             <p class="portal-subtitle">New student accounts need administrator approval before sign-in. Accounts lock after 5 failed attempts; Admin and Election Staff can unlock voters.</p>
-            <div class="table-wrap">
+            <div class="table-wrap table-wrap-scroll">
                 <table class="admin-table">
                     <thead>
                         <tr>
@@ -770,7 +770,7 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts, submittedV
         <div class="portal-card">
             <h2>Intrusion Alerts</h2>
             <p class="portal-subtitle">Automatic alerts for brute-force lockouts, blocked SQL injection attempts, and privilege escalation.</p>
-            <div class="table-wrap">
+            <div class="table-wrap table-wrap-scroll">
                 <table class="admin-table">
                     <thead>
                         <tr>
@@ -791,7 +791,7 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts, submittedV
         <div class="portal-card">
             <h2>System Audit Log</h2>
             <p class="portal-subtitle">Chronological trail of logins, registrations, ballots, candidate changes, and security events.</p>
-            <div class="table-wrap">
+            <div class="table-wrap table-wrap-scroll">
                 <table class="admin-table">
                     <thead>
                         <tr>
@@ -807,6 +807,20 @@ function renderAuditTab(container, app, user, isAdmin, users, alerts, submittedV
             </div>
         </div>
     `;
+
+    container.querySelectorAll(".table-wrap-scroll").forEach((tableWrap) => {
+        const table = tableWrap.querySelector(".admin-table");
+        const header = table?.querySelector("thead");
+        const rows = table?.querySelectorAll("tbody tr");
+        if (!header || !rows || rows.length <= 7) {
+            return;
+        }
+
+        const visibleRowsHeight = Array.from(rows)
+            .slice(0, 7)
+            .reduce((height, row) => height + row.getBoundingClientRect().height, 0);
+        tableWrap.style.maxHeight = `${header.getBoundingClientRect().height + visibleRowsHeight}px`;
+    });
 
     document.querySelectorAll(".unlock-btn").forEach((btn) => {
         btn.addEventListener("click", async () => {
