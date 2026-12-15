@@ -880,3 +880,259 @@ p.auth-alert-box {
         width: 100%;
     }
 }
+
+/* === Admin Dashboard Usability === */
+.portal-wrapper.admin-dashboard {
+    background: linear-gradient(135deg, #111827 0%, #222657 55%, #35366b 100%);
+}
+
+.admin-dashboard .admin-topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: #ffffff;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+
+.admin-dashboard .portal-nav {
+    min-height: 76px;
+    padding: 12px clamp(16px, 4vw, 40px);
+    border-top-width: 5px;
+    box-shadow: none;
+}
+
+.admin-dashboard .portal-tabs {
+    max-width: 1280px;
+    margin: 0 auto;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 8px clamp(16px, 4vw, 40px) 14px;
+    background: #ffffff;
+}
+
+.admin-dashboard .tab-btn {
+    min-height: 42px;
+    padding: 9px 14px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: #f3f4f8;
+    color: #344054;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
+.admin-dashboard .tab-btn:hover {
+    background: #e9eaf2;
+}
+
+.admin-dashboard .tab-btn.active {
+    border-color: #e6a10a;
+    background: #fcb315;
+    color: #1a1851;
+    box-shadow: 0 2px 6px rgba(180, 118, 0, 0.18);
+}
+
+.admin-dashboard .portal-main {
+    max-width: 1280px;
+    margin-top: 24px;
+    gap: 22px;
+}
+
+.admin-dashboard #adminTabContent {
+    gap: 22px;
+}
+
+.admin-dashboard .stats-grid {
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 16px;
+}
+
+.admin-dashboard .stat-card {
+    display: flex;
+    min-height: 104px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 18px 20px;
+    border: 1px solid rgba(255, 255, 255, 0.7);
+    border-top: 4px solid #fcb315;
+    border-radius: 14px;
+    background: #ffffff;
+    box-shadow: 0 5px 16px rgba(15, 23, 42, 0.14);
+}
+
+.admin-dashboard .stat-card span {
+    color: #596579;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.admin-dashboard .stat-card strong {
+    margin-top: 2px;
+    font-size: 26px;
+}
+
+.admin-dashboard .stat-card .stat-icon {
+    display: grid;
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+    place-items: center;
+    border-radius: 12px;
+    background: #f3f2fa;
+    color: #474673;
+    font-size: 18px;
+}
+
+.admin-dashboard .stat-card-danger {
+    border-top-color: #d93025;
+}
+
+.admin-dashboard .stat-card-danger .stat-icon {
+    background: #fdecea;
+    color: #b42318;
+}
+
+.admin-dashboard .portal-card,
+.admin-dashboard .election-setup-guide {
+    border: 1px solid rgba(226, 232, 240, 0.9);
+    border-radius: 14px;
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14);
+}
+
+.admin-dashboard .portal-card h2,
+.admin-dashboard .election-setup-guide h2 {
+    margin-bottom: 8px;
+    font-size: 20px;
+    line-height: 1.35;
+}
+
+.admin-dashboard .portal-subtitle {
+    max-width: 900px;
+    margin-bottom: 18px;
+    line-height: 1.6;
+}
+
+.admin-dashboard .btn-primary,
+.admin-dashboard .btn-outline,
+.admin-dashboard .btn-danger,
+.admin-dashboard .btn-outline-light {
+    min-height: 42px;
+    padding: 9px 16px;
+    border-radius: 9px;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.admin-dashboard .btn-primary:hover,
+.admin-dashboard .btn-outline:hover,
+.admin-dashboard .btn-danger:hover,
+.admin-dashboard .btn-outline-light:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 3px 9px rgba(15, 23, 42, 0.16);
+}
+
+.admin-dashboard .btn-small {
+    min-height: 34px;
+    padding: 6px 11px;
+    border-radius: 7px;
+    font-size: 12px;
+}
+
+.admin-dashboard button:focus-visible,
+.admin-dashboard input:focus-visible,
+.admin-dashboard select:focus-visible,
+.admin-dashboard textarea:focus-visible {
+    outline: 3px solid #fcb315;
+    outline-offset: 3px;
+}
+
+.admin-dashboard button:disabled {
+    cursor: not-allowed;
+    opacity: 0.58;
+    transform: none;
+    box-shadow: none;
+}
+
+.admin-dashboard #addCandidateForm {
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    align-items: end;
+}
+
+.admin-dashboard .admin-field {
+    display: grid;
+    min-width: 0;
+    gap: 6px;
+}
+
+.admin-dashboard .admin-field label {
+    color: #344054;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.admin-dashboard #addCandidateForm input,
+.admin-dashboard #addCandidateForm select {
+    width: 100%;
+    min-width: 0;
+    min-height: 42px;
+    background: #ffffff;
+}
+
+.admin-dashboard .admin-table tbody tr:nth-child(even) {
+    background: #fafbfc;
+}
+
+.admin-dashboard .admin-table tbody tr:hover {
+    background: #f1f4fa;
+}
+
+@media (max-width: 640px) {
+    .admin-dashboard .portal-nav {
+        align-items: flex-start;
+        padding: 10px 16px;
+    }
+
+    .admin-dashboard .portal-user {
+        justify-content: flex-start;
+        gap: 8px;
+    }
+
+    .admin-dashboard .portal-tabs {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        padding: 8px 16px 12px;
+        scrollbar-width: thin;
+    }
+
+    .admin-dashboard .portal-main {
+        margin-top: 16px;
+        padding: 0 12px 28px;
+    }
+
+    .admin-dashboard .stats-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }
+
+    .admin-dashboard .stat-card {
+        min-height: 92px;
+        padding: 14px;
+    }
+
+    .admin-dashboard .stat-card .stat-icon {
+        width: 36px;
+        height: 36px;
+        flex-basis: 36px;
+        font-size: 15px;
+    }
+
+    .admin-dashboard #addCandidateForm {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .admin-dashboard #addCandidateForm button {
+        width: 100%;
+    }
+}

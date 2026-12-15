@@ -219,69 +219,83 @@ export async function showAdmin(app, user, activeTab = "overview") {
             : "";
 
     app.innerHTML = `
-        <div class="portal-wrapper">
-            <header class="portal-nav">
-                <div class="portal-brand">
-                    <img src="assets/images/ustplogo.png" alt="USTP Logo">
-                    <div>
-                        <strong>ELEKSYON 2026</strong>
-                        <span>${isAdmin ? "Admin Control Panel" : "Election Staff Panel"}</span>
+        <div class="portal-wrapper admin-dashboard">
+            <div class="admin-topbar">
+                <header class="portal-nav">
+                    <div class="portal-brand">
+                        <img src="assets/images/ustplogo.png" alt="USTP Logo">
+                        <div>
+                            <strong>ELEKSYON 2026</strong>
+                            <span>${isAdmin ? "Admin Control Panel" : "Election Staff Panel"}</span>
+                        </div>
                     </div>
-                </div>
 
-                <div class="portal-user">
-                    <span class="role-badge ${isAdmin ? "role-admin" : "role-staff"}">
-                        ${isAdmin ? "Administrator" : "Election Staff"}
-                    </span>
-                    <span>
-                        <i class="fa-solid ${isAdmin ? "fa-shield-halved" : "fa-user-check"}"></i>
-                        ${escapeHtml(user.fullName)}
-                    </span>
-                    <button id="adminLogoutBtn" class="btn-outline">
-                        <i class="fa-solid fa-right-from-bracket"></i> Logout
+                    <div class="portal-user">
+                        <span class="role-badge ${isAdmin ? "role-admin" : "role-staff"}">
+                            ${isAdmin ? "Administrator" : "Election Staff"}
+                        </span>
+                        <span>
+                            <i class="fa-solid ${isAdmin ? "fa-shield-halved" : "fa-user-check"}"></i>
+                            ${escapeHtml(user.fullName)}
+                        </span>
+                        <button id="adminLogoutBtn" class="btn-outline">
+                            <i class="fa-solid fa-right-from-bracket"></i> Logout
+                        </button>
+                    </div>
+                </header>
+
+                <nav class="portal-tabs" aria-label="${isAdmin ? "Administrator" : "Staff"} dashboard">
+                    <button class="tab-btn ${activeTab === "overview" ? "active" : ""}" data-tab="overview" aria-current="${activeTab === "overview" ? "page" : "false"}">
+                        <i class="fa-solid fa-gauge-high" aria-hidden="true"></i> ${isAdmin ? "Overview & Candidates" : "Turnout & Results"}
                     </button>
-                </div>
-            </header>
-
-            <nav class="portal-tabs">
-                <button class="tab-btn ${activeTab === "overview" ? "active" : ""}" data-tab="overview">
-                    <i class="fa-solid fa-gauge-high"></i> ${isAdmin ? "Overview & Candidates" : "Turnout & Results"}
-                </button>
-                <button class="tab-btn ${activeTab === "announcements" ? "active" : ""}" data-tab="announcements">
-                    <i class="fa-solid fa-bullhorn"></i> Announcements
-                </button>
-                <button class="tab-btn ${activeTab === "audit" ? "active" : ""}" data-tab="audit">
-                    <i class="fa-solid fa-clipboard-list"></i> Security & Audit Log
-                    ${activeAlerts.length > 0 ? `<span class="tab-pill">${activeAlerts.length}</span>` : ""}
-                </button>
-                ${
-                    isAdmin
-                        ? `<button class="tab-btn ${activeTab === "security_data" ? "active" : ""}" data-tab="security_data">
-                               <i class="fa-solid fa-database"></i> Election Setup & Backup
-                           </button>`
-                        : ""
-                }
-            </nav>
+                    <button class="tab-btn ${activeTab === "announcements" ? "active" : ""}" data-tab="announcements" aria-current="${activeTab === "announcements" ? "page" : "false"}">
+                        <i class="fa-solid fa-bullhorn" aria-hidden="true"></i> Announcements
+                    </button>
+                    <button class="tab-btn ${activeTab === "audit" ? "active" : ""}" data-tab="audit" aria-current="${activeTab === "audit" ? "page" : "false"}">
+                        <i class="fa-solid fa-clipboard-list" aria-hidden="true"></i> Security & Audit Log
+                        ${activeAlerts.length > 0 ? `<span class="tab-pill">${activeAlerts.length}</span>` : ""}
+                    </button>
+                    ${
+                        isAdmin
+                            ? `<button class="tab-btn ${activeTab === "security_data" ? "active" : ""}" data-tab="security_data" aria-current="${activeTab === "security_data" ? "page" : "false"}">
+                                   <i class="fa-solid fa-database" aria-hidden="true"></i> Election Setup & Backup
+                               </button>`
+                            : ""
+                    }
+                </nav>
+            </div>
 
             <main class="portal-main">
                 ${alertBannerHtml}
 
                 <div class="stats-grid">
                     <div class="stat-card">
-                        <span>Registered Students</span>
-                        <strong>${studentsCount}</strong>
+                        <div>
+                            <span>Registered Students</span>
+                            <strong>${studentsCount}</strong>
+                        </div>
+                        <i class="stat-icon fa-solid fa-users" aria-hidden="true"></i>
                     </div>
                     <div class="stat-card">
-                        <span>Ballots Cast</span>
-                        <strong>${ballotCount}</strong>
+                        <div>
+                            <span>Ballots Cast</span>
+                            <strong>${ballotCount}</strong>
+                        </div>
+                        <i class="stat-icon fa-solid fa-check-to-slot" aria-hidden="true"></i>
                     </div>
                     <div class="stat-card">
-                        <span>Active Candidates</span>
-                        <strong>${candidates.length}</strong>
+                        <div>
+                            <span>Active Candidates</span>
+                            <strong>${candidates.length}</strong>
+                        </div>
+                        <i class="stat-icon fa-solid fa-user-group" aria-hidden="true"></i>
                     </div>
                     <div class="stat-card ${activeAlerts.length > 0 ? "stat-card-danger" : ""}">
-                        <span>Active Security Alerts</span>
-                        <strong>${activeAlerts.length}</strong>
+                        <div>
+                            <span>Active Security Alerts</span>
+                            <strong>${activeAlerts.length}</strong>
+                        </div>
+                        <i class="stat-icon fa-solid fa-shield-halved" aria-hidden="true"></i>
                     </div>
                 </div>
 
@@ -529,10 +543,22 @@ async function renderOverviewTab(container, app, user, isAdmin, candidates, voti
                 electionCanBeEdited
                     ? `<p class="portal-subtitle">All form inputs are validated and screened for SQL injection or script payloads.</p>
                        <form id="addCandidateForm" class="admin-form">
-                           <input type="text" id="candName" placeholder="Candidate Full Name" required>
-                           <select id="candPosition">${positionOptions}</select>
-                           <input type="text" id="candParty" placeholder="Partylist (e.g. Unity Party)" required>
-                           <input type="text" id="candPlatform" placeholder="Short Platform / Advocacy" required>
+                           <div class="admin-field">
+                               <label for="candName">Candidate name</label>
+                               <input type="text" id="candName" placeholder="e.g. Alex Santos" required>
+                           </div>
+                           <div class="admin-field">
+                               <label for="candPosition">Position</label>
+                               <select id="candPosition">${positionOptions}</select>
+                           </div>
+                           <div class="admin-field">
+                               <label for="candParty">Partylist</label>
+                               <input type="text" id="candParty" placeholder="e.g. Unity Party" required>
+                           </div>
+                           <div class="admin-field">
+                               <label for="candPlatform">Platform / advocacy</label>
+                               <input type="text" id="candPlatform" placeholder="A short summary" required>
+                           </div>
                            <button type="submit" class="btn-primary">
                                <i class="fa-solid fa-plus"></i> Add Candidate
                            </button>
